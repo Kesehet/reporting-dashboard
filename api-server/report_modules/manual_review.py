@@ -290,7 +290,9 @@ def build_report(jobs, now):
         if not code:
             continue
         finished = timestamp(job.get("timeFinished")) if normalized(job.get("status")) == "completed" else None
-        for visit in review_visits(job, transactions, now):
+        observed_at = timestamp(job.get("_manualReviewCapturedAt")) or now
+        for visit in review_visits(job, transactions, min(now, observed_at)):
+            visit["archived"] = bool(job.get("_manualReviewCapturedAt"))
             visit["channel"] = workspace_channel(job, transactions)
             visit["application_finished"] = finished
             by_application[code].append(visit)
@@ -316,6 +318,7 @@ def build_report(jobs, now):
             if all(visit["duration"] is not None for visit in visits) else None,
             "in_review": any(visit["active"] for visit in visits),
             "completed": completed,
+            "archived": latest.get("archived", False),
         })
     return rows
 
@@ -358,7 +361,8 @@ def archived_review_jobs(connection, start, end):
                         latest[ref] = (captured, job)
     finally:
         cursor.close()
-    return [job for _, job in latest.values()]
+    return [{**job, "_manualReviewCapturedAt": captured.isoformat()}
+            for captured, job in latest.values()]
 
 
 def load_archived_reviews(start, end):
