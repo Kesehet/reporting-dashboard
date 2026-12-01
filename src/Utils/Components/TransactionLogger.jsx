@@ -6,8 +6,10 @@ import '../../Styles/transactionLogger.css';
 import ChartCard from './ChartCard';
 import FNBDataTable from './FNBDataTable';
 import ApplicationTimeline from './ApplicationTimeline';
+import ManualReviewReport from '../../Components/ManualReviewReport';
 
 const TransactionLogger = ({ dates, requestedTransactions = [] }) => {
+    const [view, setView] = useState('transactions');
     const [requestedTxnInput, setRequestedTxnInput] = useState(
         (requestedTransactions || []).join(', ')
     );
@@ -56,7 +58,25 @@ const TransactionLogger = ({ dates, requestedTransactions = [] }) => {
         setRequestedTransactionFilter(codes);
     }
 
+    function openApplication(code) {
+        setRequestedTxnInput(code);
+        setRequestedTransactionFilter([code]);
+        setView('transactions');
+    }
+
     return (
+        <div className="transaction-logger">
+            <nav className="transaction-logger__filters" aria-label="Transaction Logger views">
+                <Button type="button" label="Transactions" icon="pi pi-search"
+                    outlined={view !== 'transactions'} aria-pressed={view === 'transactions'}
+                    onClick={() => setView('transactions')} />
+                <Button type="button" label="Manual Review Report" icon="pi pi-table"
+                    outlined={view !== 'manual-review'} aria-pressed={view === 'manual-review'}
+                    onClick={() => setView('manual-review')} />
+            </nav>
+            {view === 'manual-review' ? (
+                <ManualReviewReport onApplicationSelect={openApplication} />
+            ) : (
         <ChartCard title="Transaction Logger" styleNow={{ width: '100%' }} noDialog
             items={
                 <div className="transaction-logger">
@@ -88,6 +108,8 @@ const TransactionLogger = ({ dates, requestedTransactions = [] }) => {
                 </div>
             }
         />
+            )}
+        </div>
     );
 };
 

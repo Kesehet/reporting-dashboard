@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 import sys
 import unittest
@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api-server"))
-from report_modules.manual_review import build_report, job_rows
+from report_modules.manual_review import archived_review_jobs, build_report, combine_review_jobs, job_rows
 
 
 class ManualReviewReportTests(unittest.TestCase):
@@ -113,3 +113,84 @@ class ManualReviewReportTests(unittest.TestCase):
         job["txns"][0]["properties"]["isBankerAssisted"] = False
         online, = build_report([job], now)
         self.assertEqual(online["channel"], "Online")
+
+    def test_structured_submissions_and_denial(self):
+        now = datetime(2026, 11, 22, tzinfo=timezone.utc)
+        job = {
+            "jobRefNumber": "C-A1", "status": "Completed",
+            "timeFinished": "2026-11-21T19:00:00Z",
+            "steps": [{
+                "name": "Manual Review", "status": "Completed", "result": "Denied",
+                "timeCreated": "2026-11-21T16:00:00Z",
+                "timeFinished": "2026-11-21T18:00:00Z",
+                "jobActions": [{"submission": {"submitKey": "task"}}],
+            }],
+            "txns": [{"submitKey": "task", "formStatus": "Completed",
+                      "timeCompleted": "2026-11-21T18:00:00Z",
+                      "userLoginName": "reviewer", "comments": [{"message": "Denied"}],
+                      "properties": {"isBankerAssisted": False}}],
+        }
+        row, = build_report([job], now)
+        self.assertEqual(row["application_id"], "C-A1")
+        self.assertEqual(row["application_type"], "Consumer")
+        self.assertEqual(row["outcome"], "Denied")
+        self.assertEqual(row["reviewer"], "reviewer")
+        self.assertEqual(row["notes"], ["Denied"])
+        self.assertEqual(row["channel"], "Online")
+        self.assertEqual(row["duration_seconds"], 7200)
+        self.assertTrue(row["completed"])
+
+    def test_unreached_review_with_creation_timestamp_not_counted(self):
+        now = datetime(2026, 11, 22, tzinfo=timezone.utc)
+        job = {"jobRefNumber": "B-B2", "steps": [{
+            "name": "Manual Review", "status": "Pending",
+            "timeCreated": "2026-11-21T16:00:00Z",
+        }]}
+        self.assertEqual(build_report([job], now), [])
+
+    def test_repeated_reviews_count_application_once(self):
+        now = datetime(2026, 11, 22, 20, tzinfo=timezone.utc)
+        job = {
+            "jobRefNumber": "B-B2", "status": "In Progress",
+            "steps": [
+                {"name": "Manual Review", "status": "Completed",
+                 "timeCreated": "2026-11-22T16:00:00Z",
+                 "timeFinished": "2026-11-22T17:00:00Z", "result": "Approve"},
+                {"name": "Manual Review", "status": "In Progress",
+                 "timeCreated": "2026-11-22T18:00:00Z"},
+            ],
+        }
+        row, = build_report([job, job], now)
+        self.assertEqual(row["duration_seconds"], 10800)
+        self.assertTrue(row["in_review"])
+        self.assertFalse(row["completed"])
+
+    def test_archive_uses_latest_snapshot_and_live_deduplication(self):
+        import json
+        job = {
+            "jobRefNumber": "B-H1", "timeCreated": "2026-11-01T10:00:00Z",
+            "steps": [{"name": "Manual Review", "status": "In Progress",
+                       "timeCreated": "2026-11-01T11:00:00Z"}],
+        }
+        dump = json.dumps([{"_reportingTimelineArchive": [
+            {"capturedAt": "2026-11-01T12:00:00Z", "job": job},
+            {"capturedAt": "2026-11-01T13:00:00Z", "job": job},
+            {"capturedAt": "2026-11-02T13:00:00Z",
+             "job": {**job, "jobRefNumber": "B-H2", "timeCreated": "2026-10-01T10:00:00Z"}},
+        ]}])
+        connection = Mock()
+        cursor = connection.cursor.return_value
+        cursor.fetchmany.side_effect = [[(dump,)], []]
+        archived = archived_review_jobs(connection, date(2026, 11, 1), date(2026, 11, 2))
+        self.assertEqual(len(archived), 1)
+        now = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        row, = build_report(archived, now)
+        self.assertEqual(row["duration_seconds"], 7200)
+        self.assertTrue(row["archived"])
+        live = {**job, "status": "Completed", "timeFinished": "2026-11-01T15:00:00Z",
+                "steps": [{**job["steps"][0], "status": "Completed",
+                           "timeFinished": "2026-11-01T14:00:00Z", "result": "Approve"}]}
+        row, = build_report(combine_review_jobs(archived, [live]), now)
+        self.assertTrue(row["completed"])
+        self.assertFalse(row["archived"])
+        cursor.close.assert_called_once()

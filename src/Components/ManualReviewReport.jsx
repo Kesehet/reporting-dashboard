@@ -21,10 +21,10 @@ function duration(row) {
         Math.floor(minutes / 60) ? `${Math.floor(minutes / 60)} hr` : '',
         `${minutes % 60} min`,
     ].filter(Boolean).join(' ');
-    return row.in_review ? `${elapsed} (ongoing)` : elapsed;
+    return row.in_review ? `${elapsed} (${row.archived ? 'at last snapshot' : 'ongoing'})` : elapsed;
 }
 
-export default function ManualReviewReport() {
+export default function ManualReviewReport({ onApplicationSelect } = {}) {
     const [end, setEnd] = useState(() => localDate(new Date()));
     const [start, setStart] = useState(() => {
         const date = new Date();
@@ -33,10 +33,12 @@ export default function ManualReviewReport() {
     });
     const [query, setQuery] = useState(null);
     const [rows, setRows] = useState(null);
+    const [historical, setHistorical] = useState(false);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState('');
     const [type, setType] = useState('');
     const [channel, setChannel] = useState('');
+    const [completion, setCompletion] = useState('');
 
     useEffect(() => {
         if (!query) return undefined;
@@ -51,7 +53,10 @@ export default function ManualReviewReport() {
                 });
                 const result = await response.json();
                 if (!response.ok) throw new Error(result.error || 'Unable to load Manual Review.');
-                if (!controller.signal.aborted) setRows(result.rows);
+                if (!controller.signal.aborted) {
+                    setRows(result.rows);
+                    setHistorical(Boolean(result.historical));
+                }
             } catch (failure) {
                 if (!controller.signal.aborted) setError(failure.message);
             } finally {
@@ -67,6 +72,8 @@ export default function ManualReviewReport() {
     const completed = filtered.filter(row => row.completed).length;
 
     const incomplete = filtered.length - completed;
+    const displayed = filtered.filter(row => !completion ||
+        (completion === 'completed' ? row.completed : !row.completed));
     const statusData = {
         labels: ['Completed', 'Not completed'],
         datasets: [{ data: [completed, incomplete], backgroundColor: ['#003975', '#dfa54f'] }],
@@ -75,6 +82,7 @@ export default function ManualReviewReport() {
     function run(event) {
         event.preventDefault();
         setRows(null);
+        setHistorical(false);
         setError('');
         setLoading(true);
         setQuery({ start, end });
@@ -84,7 +92,7 @@ export default function ManualReviewReport() {
         <section className="w3-container manual-review" aria-labelledby="manual-review-title">
             <header className="manual-review__panel">
                 <h1 id="manual-review-title">Manual Review Report</h1>
-                <p>Choose up to 31 days by application creation date. Results depend on Journey Manager retention.</p>
+                <p>Choose up to 31 days by application creation date. Older applications are loaded from saved Workspace history where available.</p>
                 <form onSubmit={run} className="manual-review__controls">
                     <label>Created from <input type="date" required value={start} max={end}
                         onChange={event => setStart(event.target.value)} /></label>
@@ -96,6 +104,7 @@ export default function ManualReviewReport() {
             {loading && <p className="manual-review__message" role="status">Loading Manual Review history…</p>}
             {error && <p className="manual-review__message" role="alert">{error}</p>}
             {rows && <>
+                {historical && <p className="manual-review__message" role="status">Historical coverage depends on saved Workspace snapshots. Archived outcomes and completion reflect the last captured state; applications purged before archiving cannot be recovered.</p>}
                 <div className="manual-review__overview">
                     <section className="manual-review__panel">
                         <h2>Review summary</h2>
@@ -107,7 +116,12 @@ export default function ManualReviewReport() {
                             <label>Channel <select value={channel} onChange={event => setChannel(event.target.value)}>
                                 <option value="">All</option><option>In-Branch</option><option>Online</option><option>Unknown</option>
                             </select></label>
+                            <label>Application completion <select value={completion} onChange={event => setCompletion(event.target.value)}>
+                                <option value="">All</option><option value="completed">Completed</option>
+                                <option value="incomplete">Not completed</option>
+                            </select></label>
                         </div>
+                        <p>Counts reflect the selected application type and channel, including applications still in review. The completion filter narrows the table only.</p>
                         <dl className="manual-review__metrics" aria-live="polite">
                             <div><dt>Sent to Manual Review</dt><dd>{filtered.length}</dd></div>
                             <div><dt>Completed after Manual Review</dt><dd>{completed}</dd></div>
@@ -126,16 +140,21 @@ export default function ManualReviewReport() {
                 </div>
                 <section className="manual-review__panel">
                     <h2>Applications</h2>
-                    <DataTable size="small" stripedRows value={filtered} dataKey="application_id" paginator rows={25} scrollable
+                    <DataTable size="small" stripedRows value={displayed} dataKey="application_id" paginator rows={25} scrollable
                         emptyMessage="No applications match these filters.">
-                        <Column field="application_id" header="Application ID" sortable />
+                        <Column field="application_id" header="Application ID" sortable
+                            body={row => onApplicationSelect ? (
+                                <Button type="button" link label={row.application_id}
+                                    onClick={() => onApplicationSelect(row.application_id)} />
+                            ) : row.application_id} />
                         <Column field="application_type" header="Application type" sortable />
                         <Column field="channel" header="Channel" sortable />
-                        <Column field="outcome" header="Outcome" body={row => row.outcome || 'Unavailable'} />
+                        <Column field="archived" header="Source" body={row => row.archived ? 'Archived Workspace' : 'Live Journey Manager'} />
+                        <Column field="outcome" header="Outcome" body={row => row.outcome || (row.in_review ? 'Pending review' : 'Unavailable')} />
                         <Column field="reviewer" header="Reviewer" body={row => row.reviewer || 'Unavailable'} />
                         <Column field="duration_seconds" header="Time in Manual Review" body={duration} sortable />
                         <Column field="completed" header="Application completion" sortable
-                            body={row => <Tag value={row.completed ? 'Completed' : 'Not completed'}
+                            body={row => <Tag value={row.completed ? 'Completed' : row.in_review ? 'Not completed (in review)' : 'Not completed'}
                                 severity={row.completed ? 'success' : 'warning'} />} />
                         <Column header="Manual Review notes" style={{ minWidth: '14rem' }}
                             body={row => row.notes.length ? <ul>{row.notes.map(note =>

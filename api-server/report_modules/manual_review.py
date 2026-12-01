@@ -8,6 +8,7 @@ from requests import RequestException, Timeout
 
 from authentication import unauthorized, verify_microsoft_token, verify_token
 from role_filter import all_groups
+from jm_endpoints import JM_RETENTION_DAYS
 
 
 manual_review_api = Blueprint("manual_review", __name__)
@@ -135,11 +136,21 @@ def job_rows(workspace, start, end):
         yield from details
 
 
+def submission_ids(value):
+    if isinstance(value, str) and value:
+        return {value}
+    if isinstance(value, dict):
+        return {value[key] for key in ("submitKey", "trackingCode")
+                if isinstance(value.get(key), str) and value[key]}
+    return set()
+
+
 def tracking_code(job, transactions):
     start_keys = {
-        action.get("submission")
+        identifier
         for step in job.get("steps") or [] if normalized(step.get("type")) == "start"
-        for action in step.get("jobActions") or [] if action.get("submission")
+        for action in step.get("jobActions") or []
+        for identifier in submission_ids(action.get("submission"))
     }
     candidates = [job.get("jobRefNumber")]
     candidates.extend(
@@ -147,7 +158,8 @@ def tracking_code(job, transactions):
         for txn in transactions
     )
     candidates.extend(
-        txn.get("trackingCode") for txn in transactions if txn.get("submitKey") in start_keys
+        txn.get("trackingCode") for txn in transactions
+        if txn.get("submitKey") in start_keys or txn.get("trackingCode") in start_keys
     )
     for value in candidates:
         if isinstance(value, str) and re.fullmatch(r"[BC]-[A-Z0-9]+", value, re.IGNORECASE):
@@ -192,7 +204,8 @@ def review_visits(job, transactions, now):
             continue
         actions = step.get("jobActions") or []
         action_keys = {action["jobActionKey"] for action in actions if action.get("jobActionKey")}
-        submissions = {action["submission"] for action in actions if isinstance(action.get("submission"), str)}
+        submissions = {identifier for action in actions
+                       for identifier in submission_ids(action.get("submission"))}
         tasks = [
             txn for txn in transactions
             if txn.get("submitKey") in submissions or txn.get("trackingCode") in submissions
@@ -211,7 +224,11 @@ def review_visits(job, transactions, now):
         task_times = [timestamp(task.get("timeCreated") or task.get("timeRequest")) for task in tasks]
         started = min(filter(None, [started, *action_times, *task_times]), default=None)
         step_status = normalized(step.get("status"))
-        if not started and not tasks and step_status not in {"in progress", "completed", "expired"}:
+        # Some definitions include future steps with a creation timestamp.
+        # A pending/unreached step alone is not evidence of manual review.
+        if not tasks and not any(action_times) and step_status not in {
+            "ready", "assigned", "in progress", "completed", "expired"
+        }:
             continue
 
         completed_tasks = [
@@ -273,7 +290,9 @@ def build_report(jobs, now):
         if not code:
             continue
         finished = timestamp(job.get("timeFinished")) if normalized(job.get("status")) == "completed" else None
-        for visit in review_visits(job, transactions, now):
+        observed_at = timestamp(job.get("_manualReviewCapturedAt")) or now
+        for visit in review_visits(job, transactions, min(now, observed_at)):
+            visit["archived"] = bool(job.get("_manualReviewCapturedAt"))
             visit["channel"] = workspace_channel(job, transactions)
             visit["application_finished"] = finished
             by_application[code].append(visit)
@@ -286,6 +305,7 @@ def build_report(jobs, now):
             latest["finished"] is not None
             and latest["application_finished"] is not None
             and latest["application_finished"] >= latest["finished"]
+            and not any(visit["active"] for visit in visits)
         )
         rows.append({
             "application_id": code,
@@ -298,8 +318,71 @@ def build_report(jobs, now):
             if all(visit["duration"] is not None for visit in visits) else None,
             "in_review": any(visit["active"] for visit in visits),
             "completed": completed,
+            "archived": latest.get("archived", False),
         })
     return rows
+
+
+def archived_review_jobs(connection, start, end):
+    """Read saved job snapshots, using job creation rather than anchor transaction date."""
+    from report_modules.workspace_archive import ARCHIVE_KEY, TABLE, decode_dump
+
+    days = [(start + timedelta(days=offset)).isoformat()
+            for offset in range((end - start).days)]
+    if not days:
+        return []
+    # The archive writer serializes compact JSON. A conservative SQL date
+    # prefilter avoids returning unrelated dumps; validate job dates in Python.
+    predicates = " OR ".join("CAST(dump AS nvarchar(max)) LIKE ?" for _ in days)
+    params = (f'%"{ARCHIVE_KEY}"%', *[f'%"{day}%' for day in days])
+    cursor = connection.cursor()
+    latest = {}
+    try:
+        cursor.execute(
+            f"SELECT dump FROM {TABLE} WHERE CAST(dump AS nvarchar(max)) LIKE ? "
+            f"AND ({predicates})", params,
+        )
+        while True:
+            batch = cursor.fetchmany(100)
+            if not batch:
+                break
+            for (dump,) in batch:
+                _, snapshots = decode_dump(dump)
+                for snapshot in snapshots:
+                    job = snapshot.get("job")
+                    if not isinstance(job, dict) or not job.get("steps"):
+                        continue
+                    created = timestamp(job.get("timeCreated"))
+                    captured = timestamp(snapshot.get("capturedAt"))
+                    ref = job.get("jobRefNumber")
+                    if not ref or not captured or not created or not start <= created.date() < end:
+                        continue
+                    if ref not in latest or captured > latest[ref][0]:
+                        latest[ref] = (captured, job)
+    finally:
+        cursor.close()
+    return [{**job, "_manualReviewCapturedAt": captured.isoformat()}
+            for captured, job in latest.values()]
+
+
+def load_archived_reviews(start, end):
+    from DB import SQLConn
+    sql = SQLConn()
+    try:
+        sql.connect()
+        if not sql.connection:
+            raise RuntimeError("Reporting database connection unavailable.")
+        return archived_review_jobs(sql.connection, start, end)
+    finally:
+        sql.disconnect()
+
+
+def combine_review_jobs(archived, live):
+    # Live history is authoritative when both sources contain the same job.
+    jobs = {job["jobRefNumber"]: job for job in archived}
+    for job in live:
+        jobs[job["jobRefNumber"]] = job
+    return list(jobs.values())
 
 
 def channels_for(codes):
@@ -360,13 +443,27 @@ def manual_review():
 
     from DB import WorkspaceExtract
 
-    try:
-        workspace = WorkspaceExtract(setup_table=False)
+    now = datetime.now(timezone.utc)
+    cutoff = now.date() - timedelta(days=JM_RETENTION_DAYS)
+    archived = []
+    live = []
+    historical = start <= cutoff
+    if historical:
         try:
-            rows = build_report(job_rows(workspace, start, end_exclusive), datetime.now(timezone.utc))
-        finally:
-            if workspace.session is not None:
-                workspace.session.close()
+            archived = load_archived_reviews(start, min(end_exclusive, cutoff + timedelta(days=1)))
+        except Exception as error:
+            current_app.logger.error("Manual Review archive lookup failed: %s", type(error).__name__)
+            return jsonify(error="Archived Manual Review history could not be loaded."), 503
+
+    try:
+        if end_exclusive > cutoff:
+            workspace = WorkspaceExtract(setup_table=False)
+            try:
+                live = list(job_rows(workspace, max(start, cutoff), end_exclusive))
+            finally:
+                if workspace.session is not None:
+                    workspace.session.close()
+        rows = build_report(combine_review_jobs(archived, live), now)
     except WorkspaceReportError as error:
         current_app.logger.warning("Manual Review Workspace query failed: %s", error)
         return jsonify(error=str(error)), 502
@@ -385,4 +482,4 @@ def manual_review():
 
     for row in rows:
         row["channel"] = row["channel"] or channels.get(row["application_id"], "Unknown")
-    return jsonify(rows=rows)
+    return jsonify(rows=rows, historical=historical)
