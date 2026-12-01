@@ -113,3 +113,54 @@ class ManualReviewReportTests(unittest.TestCase):
         job["txns"][0]["properties"]["isBankerAssisted"] = False
         online, = build_report([job], now)
         self.assertEqual(online["channel"], "Online")
+
+    def test_structured_submissions_and_denial(self):
+        now = datetime(2026, 11, 22, tzinfo=timezone.utc)
+        job = {
+            "jobRefNumber": "C-A1", "status": "Completed",
+            "timeFinished": "2026-11-21T19:00:00Z",
+            "steps": [{
+                "name": "Manual Review", "status": "Completed", "result": "Denied",
+                "timeCreated": "2026-11-21T16:00:00Z",
+                "timeFinished": "2026-11-21T18:00:00Z",
+                "jobActions": [{"submission": {"submitKey": "task"}}],
+            }],
+            "txns": [{"submitKey": "task", "formStatus": "Completed",
+                      "timeCompleted": "2026-11-21T18:00:00Z",
+                      "userLoginName": "reviewer", "comments": [{"message": "Denied"}],
+                      "properties": {"isBankerAssisted": False}}],
+        }
+        row, = build_report([job], now)
+        self.assertEqual(row["application_id"], "C-A1")
+        self.assertEqual(row["application_type"], "Consumer")
+        self.assertEqual(row["outcome"], "Denied")
+        self.assertEqual(row["reviewer"], "reviewer")
+        self.assertEqual(row["notes"], ["Denied"])
+        self.assertEqual(row["channel"], "Online")
+        self.assertEqual(row["duration_seconds"], 7200)
+        self.assertTrue(row["completed"])
+
+    def test_unreached_review_with_creation_timestamp_not_counted(self):
+        now = datetime(2026, 11, 22, tzinfo=timezone.utc)
+        job = {"jobRefNumber": "B-B2", "steps": [{
+            "name": "Manual Review", "status": "Pending",
+            "timeCreated": "2026-11-21T16:00:00Z",
+        }]}
+        self.assertEqual(build_report([job], now), [])
+
+    def test_repeated_reviews_count_application_once(self):
+        now = datetime(2026, 11, 22, 20, tzinfo=timezone.utc)
+        job = {
+            "jobRefNumber": "B-B2", "status": "In Progress",
+            "steps": [
+                {"name": "Manual Review", "status": "Completed",
+                 "timeCreated": "2026-11-22T16:00:00Z",
+                 "timeFinished": "2026-11-22T17:00:00Z", "result": "Approve"},
+                {"name": "Manual Review", "status": "In Progress",
+                 "timeCreated": "2026-11-22T18:00:00Z"},
+            ],
+        }
+        row, = build_report([job, job], now)
+        self.assertEqual(row["duration_seconds"], 10800)
+        self.assertTrue(row["in_review"])
+        self.assertFalse(row["completed"])
