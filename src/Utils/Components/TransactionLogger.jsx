@@ -9,7 +9,7 @@ import ApplicationTimeline from './ApplicationTimeline';
 import ManualReviewReport from '../../Components/ManualReviewReport';
 
 const TransactionLogger = ({ dates, requestedTransactions = [] }) => {
-    const [view, setView] = useState('transactions');
+    const [view, setView] = useState(() => (requestedTransactions || []).length ? 'transactions' : 'manual-review');
     const [requestedTxnInput, setRequestedTxnInput] = useState(
         (requestedTransactions || []).join(', ')
     );
