@@ -21,7 +21,7 @@ function duration(row) {
         Math.floor(minutes / 60) ? `${Math.floor(minutes / 60)} hr` : '',
         `${minutes % 60} min`,
     ].filter(Boolean).join(' ');
-    return row.in_review ? `${elapsed} (ongoing)` : elapsed;
+    return row.in_review ? `${elapsed} (${row.archived ? 'at last snapshot' : 'ongoing'})` : elapsed;
 }
 
 export default function ManualReviewReport({ onApplicationSelect } = {}) {
@@ -33,6 +33,7 @@ export default function ManualReviewReport({ onApplicationSelect } = {}) {
     });
     const [query, setQuery] = useState(null);
     const [rows, setRows] = useState(null);
+    const [historical, setHistorical] = useState(false);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState('');
     const [type, setType] = useState('');
@@ -52,7 +53,10 @@ export default function ManualReviewReport({ onApplicationSelect } = {}) {
                 });
                 const result = await response.json();
                 if (!response.ok) throw new Error(result.error || 'Unable to load Manual Review.');
-                if (!controller.signal.aborted) setRows(result.rows);
+                if (!controller.signal.aborted) {
+                    setRows(result.rows);
+                    setHistorical(Boolean(result.historical));
+                }
             } catch (failure) {
                 if (!controller.signal.aborted) setError(failure.message);
             } finally {
@@ -78,6 +82,7 @@ export default function ManualReviewReport({ onApplicationSelect } = {}) {
     function run(event) {
         event.preventDefault();
         setRows(null);
+        setHistorical(false);
         setError('');
         setLoading(true);
         setQuery({ start, end });
@@ -87,7 +92,7 @@ export default function ManualReviewReport({ onApplicationSelect } = {}) {
         <section className="w3-container manual-review" aria-labelledby="manual-review-title">
             <header className="manual-review__panel">
                 <h1 id="manual-review-title">Manual Review Report</h1>
-                <p>Choose up to 31 days by application creation date. Results depend on Journey Manager retention.</p>
+                <p>Choose up to 31 days by application creation date. Older applications are loaded from saved Workspace history where available.</p>
                 <form onSubmit={run} className="manual-review__controls">
                     <label>Created from <input type="date" required value={start} max={end}
                         onChange={event => setStart(event.target.value)} /></label>
@@ -99,6 +104,7 @@ export default function ManualReviewReport({ onApplicationSelect } = {}) {
             {loading && <p className="manual-review__message" role="status">Loading Manual Review history…</p>}
             {error && <p className="manual-review__message" role="alert">{error}</p>}
             {rows && <>
+                {historical && <p className="manual-review__message" role="status">Historical coverage depends on saved Workspace snapshots. Archived outcomes and completion reflect the last captured state; applications purged before archiving cannot be recovered.</p>}
                 <div className="manual-review__overview">
                     <section className="manual-review__panel">
                         <h2>Review summary</h2>
@@ -143,6 +149,7 @@ export default function ManualReviewReport({ onApplicationSelect } = {}) {
                             ) : row.application_id} />
                         <Column field="application_type" header="Application type" sortable />
                         <Column field="channel" header="Channel" sortable />
+                        <Column field="archived" header="Source" body={row => row.archived ? 'Archived Workspace' : 'Live Journey Manager'} />
                         <Column field="outcome" header="Outcome" body={row => row.outcome || (row.in_review ? 'Pending review' : 'Unavailable')} />
                         <Column field="reviewer" header="Reviewer" body={row => row.reviewer || 'Unavailable'} />
                         <Column field="duration_seconds" header="Time in Manual Review" body={duration} sortable />
