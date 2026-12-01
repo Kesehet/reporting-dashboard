@@ -24,7 +24,7 @@ function duration(row) {
     return row.in_review ? `${elapsed} (ongoing)` : elapsed;
 }
 
-export default function ManualReviewReport() {
+export default function ManualReviewReport({ onApplicationSelect } = {}) {
     const [end, setEnd] = useState(() => localDate(new Date()));
     const [start, setStart] = useState(() => {
         const date = new Date();
@@ -37,6 +37,7 @@ export default function ManualReviewReport() {
     const [error, setError] = useState('');
     const [type, setType] = useState('');
     const [channel, setChannel] = useState('');
+    const [completion, setCompletion] = useState('');
 
     useEffect(() => {
         if (!query) return undefined;
@@ -67,6 +68,8 @@ export default function ManualReviewReport() {
     const completed = filtered.filter(row => row.completed).length;
 
     const incomplete = filtered.length - completed;
+    const displayed = filtered.filter(row => !completion ||
+        (completion === 'completed' ? row.completed : !row.completed));
     const statusData = {
         labels: ['Completed', 'Not completed'],
         datasets: [{ data: [completed, incomplete], backgroundColor: ['#003975', '#dfa54f'] }],
@@ -107,7 +110,12 @@ export default function ManualReviewReport() {
                             <label>Channel <select value={channel} onChange={event => setChannel(event.target.value)}>
                                 <option value="">All</option><option>In-Branch</option><option>Online</option><option>Unknown</option>
                             </select></label>
+                            <label>Application completion <select value={completion} onChange={event => setCompletion(event.target.value)}>
+                                <option value="">All</option><option value="completed">Completed</option>
+                                <option value="incomplete">Not completed</option>
+                            </select></label>
                         </div>
+                        <p>Counts reflect the selected application type and channel, including applications still in review. The completion filter narrows the table only.</p>
                         <dl className="manual-review__metrics" aria-live="polite">
                             <div><dt>Sent to Manual Review</dt><dd>{filtered.length}</dd></div>
                             <div><dt>Completed after Manual Review</dt><dd>{completed}</dd></div>
@@ -126,16 +134,20 @@ export default function ManualReviewReport() {
                 </div>
                 <section className="manual-review__panel">
                     <h2>Applications</h2>
-                    <DataTable size="small" stripedRows value={filtered} dataKey="application_id" paginator rows={25} scrollable
+                    <DataTable size="small" stripedRows value={displayed} dataKey="application_id" paginator rows={25} scrollable
                         emptyMessage="No applications match these filters.">
-                        <Column field="application_id" header="Application ID" sortable />
+                        <Column field="application_id" header="Application ID" sortable
+                            body={row => onApplicationSelect ? (
+                                <Button type="button" link label={row.application_id}
+                                    onClick={() => onApplicationSelect(row.application_id)} />
+                            ) : row.application_id} />
                         <Column field="application_type" header="Application type" sortable />
                         <Column field="channel" header="Channel" sortable />
-                        <Column field="outcome" header="Outcome" body={row => row.outcome || 'Unavailable'} />
+                        <Column field="outcome" header="Outcome" body={row => row.outcome || (row.in_review ? 'Pending review' : 'Unavailable')} />
                         <Column field="reviewer" header="Reviewer" body={row => row.reviewer || 'Unavailable'} />
                         <Column field="duration_seconds" header="Time in Manual Review" body={duration} sortable />
                         <Column field="completed" header="Application completion" sortable
-                            body={row => <Tag value={row.completed ? 'Completed' : 'Not completed'}
+                            body={row => <Tag value={row.completed ? 'Completed' : row.in_review ? 'Not completed (in review)' : 'Not completed'}
                                 severity={row.completed ? 'success' : 'warning'} />} />
                         <Column header="Manual Review notes" style={{ minWidth: '14rem' }}
                             body={row => row.notes.length ? <ul>{row.notes.map(note =>
