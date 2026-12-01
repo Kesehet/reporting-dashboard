@@ -23,6 +23,28 @@ function duration(row) {
     return row.in_review ? `${elapsed} (${row.archived ? 'at last snapshot' : 'ongoing'})` : elapsed;
 }
 
+function csvCell(value) {
+    if (typeof value === 'number') return String(value);
+    let text = String(value ?? '');
+    // Prevent formula execution when external text is opened in Excel.
+    if (/^[\s\uFEFF]*[=+\-@]|^[\t\r\n]/.test(text)) text = "'" + text;
+    return '"' + text.replace(/"/g, '""') + '"';
+}
+
+function downloadCsv(records, filename) {
+    const csv = '\uFEFF' + records.map(record =>
+        Array.from({ length: 9 }, (_, index) => csvCell(record[index])).join(',')
+    ).join('\r\n') + '\r\n';
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export default function ManualReviewReport({ onApplicationSelect } = {}) {
     const [end, setEnd] = useState(() => localDate(new Date()));
     const [start, setStart] = useState(() => {
@@ -72,6 +94,38 @@ export default function ManualReviewReport({ onApplicationSelect } = {}) {
     const displayed = filtered.filter(row => !completion ||
         (completion === 'completed' ? row.completed : !row.completed));
 
+    function exportReport() {
+        if (!query || !rows) return;
+        const records = [
+            ['Manual Review Report'],
+            ['Created from', query.start],
+            ['Created through', query.end],
+            ['Application type', type || 'All'],
+            ['Channel', channel || 'All'],
+            ['Application completion (details only)', completion === 'completed'
+                ? 'Completed' : completion === 'incomplete' ? 'Not completed' : 'All'],
+            [],
+            ['Review summary', 'Count'],
+            ['Sent to Manual Review', filtered.length],
+            ['Completed after Manual Review', completed],
+            ['Not completed after Manual Review', incomplete],
+            ['Application rows exported', displayed.length],
+            [],
+            ['Application ID', 'Application type', 'Channel', 'Source', 'Outcome', 'Reviewer',
+                'Time in Manual Review', 'Application completion', 'Manual Review notes'],
+            ...displayed.map(row => [
+                row.application_id, row.application_type, row.channel,
+                row.archived ? 'Archived Workspace' : 'Live Journey Manager',
+                row.outcome || (row.in_review ? 'Pending review' : 'Unavailable'),
+                row.reviewer || 'Unavailable',
+                duration(row),
+                row.completed ? 'Completed' : row.in_review ? 'Not completed (in review)' : 'Not completed',
+                (row.notes || []).join('\n'),
+            ]),
+        ];
+        downloadCsv(records, `Manual_Review_Report_${query.start}_to_${query.end}.csv`);
+    }
+
     function run(event) {
         event.preventDefault();
         setRows(null);
@@ -91,6 +145,8 @@ export default function ManualReviewReport({ onApplicationSelect } = {}) {
                     <label>Created through <input type="date" required value={end} min={start}
                         onChange={event => setEnd(event.target.value)} /></label>
                     <Button type="submit" label="Run report" icon="pi pi-search" loading={loading} />
+                    <Button type="button" label="Export CSV" icon="pi pi-download"
+                        onClick={exportReport} disabled={!rows || loading} />
                 </form>
             </header>
 
