@@ -135,11 +135,21 @@ def job_rows(workspace, start, end):
         yield from details
 
 
+def submission_ids(value):
+    if isinstance(value, str) and value:
+        return {value}
+    if isinstance(value, dict):
+        return {value[key] for key in ("submitKey", "trackingCode")
+                if isinstance(value.get(key), str) and value[key]}
+    return set()
+
+
 def tracking_code(job, transactions):
     start_keys = {
-        action.get("submission")
+        identifier
         for step in job.get("steps") or [] if normalized(step.get("type")) == "start"
-        for action in step.get("jobActions") or [] if action.get("submission")
+        for action in step.get("jobActions") or []
+        for identifier in submission_ids(action.get("submission"))
     }
     candidates = [job.get("jobRefNumber")]
     candidates.extend(
@@ -147,7 +157,8 @@ def tracking_code(job, transactions):
         for txn in transactions
     )
     candidates.extend(
-        txn.get("trackingCode") for txn in transactions if txn.get("submitKey") in start_keys
+        txn.get("trackingCode") for txn in transactions
+        if txn.get("submitKey") in start_keys or txn.get("trackingCode") in start_keys
     )
     for value in candidates:
         if isinstance(value, str) and re.fullmatch(r"[BC]-[A-Z0-9]+", value, re.IGNORECASE):
@@ -192,7 +203,8 @@ def review_visits(job, transactions, now):
             continue
         actions = step.get("jobActions") or []
         action_keys = {action["jobActionKey"] for action in actions if action.get("jobActionKey")}
-        submissions = {action["submission"] for action in actions if isinstance(action.get("submission"), str)}
+        submissions = {identifier for action in actions
+                       for identifier in submission_ids(action.get("submission"))}
         tasks = [
             txn for txn in transactions
             if txn.get("submitKey") in submissions or txn.get("trackingCode") in submissions
@@ -211,7 +223,11 @@ def review_visits(job, transactions, now):
         task_times = [timestamp(task.get("timeCreated") or task.get("timeRequest")) for task in tasks]
         started = min(filter(None, [started, *action_times, *task_times]), default=None)
         step_status = normalized(step.get("status"))
-        if not started and not tasks and step_status not in {"in progress", "completed", "expired"}:
+        # Some definitions include future steps with a creation timestamp.
+        # A pending/unreached step alone is not evidence of manual review.
+        if not tasks and not any(action_times) and step_status not in {
+            "ready", "assigned", "in progress", "completed", "expired"
+        }:
             continue
 
         completed_tasks = [
@@ -286,6 +302,7 @@ def build_report(jobs, now):
             latest["finished"] is not None
             and latest["application_finished"] is not None
             and latest["application_finished"] >= latest["finished"]
+            and not any(visit["active"] for visit in visits)
         )
         rows.append({
             "application_id": code,
