@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 import sys
 import unittest
@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api-server"))
-from report_modules.manual_review import build_report, job_rows
+from report_modules.manual_review import archived_review_jobs, build_report, combine_review_jobs, job_rows
 
 
 class ManualReviewReportTests(unittest.TestCase):
@@ -164,3 +164,33 @@ class ManualReviewReportTests(unittest.TestCase):
         self.assertEqual(row["duration_seconds"], 10800)
         self.assertTrue(row["in_review"])
         self.assertFalse(row["completed"])
+
+    def test_archive_uses_latest_snapshot_and_live_deduplication(self):
+        import json
+        job = {
+            "jobRefNumber": "B-H1", "timeCreated": "2026-11-01T10:00:00Z",
+            "steps": [{"name": "Manual Review", "status": "In Progress",
+                       "timeCreated": "2026-11-01T11:00:00Z"}],
+        }
+        dump = json.dumps([{"_reportingTimelineArchive": [
+            {"capturedAt": "2026-11-01T12:00:00Z", "job": job},
+            {"capturedAt": "2026-11-01T13:00:00Z", "job": job},
+            {"capturedAt": "2026-11-02T13:00:00Z",
+             "job": {**job, "jobRefNumber": "B-H2", "timeCreated": "2026-10-01T10:00:00Z"}},
+        ]}])
+        connection = Mock()
+        cursor = connection.cursor.return_value
+        cursor.fetchmany.side_effect = [[(dump,)], []]
+        archived = archived_review_jobs(connection, date(2026, 11, 1), date(2026, 11, 2))
+        self.assertEqual(len(archived), 1)
+        now = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        row, = build_report(archived, now)
+        self.assertEqual(row["duration_seconds"], 7200)
+        self.assertTrue(row["archived"])
+        live = {**job, "status": "Completed", "timeFinished": "2026-11-01T15:00:00Z",
+                "steps": [{**job["steps"][0], "status": "Completed",
+                           "timeFinished": "2026-11-01T14:00:00Z", "result": "Approve"}]}
+        row, = build_report(combine_review_jobs(archived, [live]), now)
+        self.assertTrue(row["completed"])
+        self.assertFalse(row["archived"])
+        cursor.close.assert_called_once()
