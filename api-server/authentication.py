@@ -103,6 +103,24 @@ def unauthorized():
     return jsonify({'error': 'Invalid or missing login token / API key.'}), 401
 
 
+@authentication.route('/api-key/current', methods=['GET'])
+def current_api_key():
+    # Only signed-in users may read the configured key. Unlike chart access,
+    # a nonempty SSO header alone is not sufficient for credential retrieval.
+    msal_token = request.headers.get('X-MSAL-ID-Token', '').strip()
+    identity = (verify_microsoft_token(msal_token) if msal_token
+                else verify_token(request.headers.get('Authorization', '')))
+    if not identity:
+        response = jsonify({'error': 'A valid sign-in is required.'})
+        response.status_code = 401
+    else:
+        key = setting('ALL_FILTERS_CHART_API_KEY', '')
+        response = jsonify({'api_key': key}) if key else jsonify({'error': 'API key is not configured.'})
+        response.status_code = 200 if key else 503
+    response.headers['Cache-Control'] = 'no-store'
+    return response
+
+
 @authentication.route('/msalConfig', methods=['GET'])
 def msal_config():
     client_id = setting('REACT_APP_AZURE_CLIENT_ID')
