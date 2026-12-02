@@ -39,6 +39,7 @@ import OppiqReportTab from './Components/OppiqReportTab';
 import UsageReportTab, { recordTabVisit } from './Components/UsageReportTab';
 import ManualReviewReport from './Components/ManualReviewReport';
 import CryptoRotationTab from './Components/CryptoRotationTab';
+import ApiKeyTab from './Components/ApiKeyTab';
 
 class PageErrorBoundary extends React.Component {
     constructor(props) {
@@ -724,6 +725,9 @@ function App() {
                         
                     </>
                 )
+            }
+            else if (page === "API Key") {
+                return <ApiKeyTab />;
             }
             else if (page === "Key Rotation") {
                 return <CryptoRotationTab />;
