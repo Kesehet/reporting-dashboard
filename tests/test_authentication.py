@@ -67,10 +67,35 @@ class AuthenticationTests(unittest.TestCase):
                 self.assertEqual(self.client.get('/protected', headers={
                     'X-API-KEY': self.static_key,
                 }).status_code, 200)
-        self.assertEqual(self.client.get('/api-key/current').status_code, 404)
+        self.assertEqual(self.client.get('/api-key/current').status_code, 401)
         self.assertEqual(self.client.get('/api-key/current', headers={
             'X-API-KEY': self.static_key,
-        }).status_code, 404)
+        }).status_code, 401)
+
+    def test_api_key_retrieval_for_signed_in_users(self):
+        import jwt
+        token = jwt.encode({
+            'email': 'fixture', 'role': 'grp_SSO_DIS_ITBSReportUser',
+            'exp': datetime.now(timezone.utc) + timedelta(minutes=5),
+        }, 'synthetic-secret', algorithm='HS256')
+        headers = {'Authorization': 'Bearer ' + token}
+        result = self.client.get('/api-key/current', headers=headers)
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.json, {'api_key': self.static_key})
+        self.assertEqual(result.headers['Cache-Control'], 'no-store')
+        self.assertEqual(self.client.get('/api-key/current', headers={
+            'Authorization': 'Bearer invalid',
+        }).status_code, 401)
+        with mock.patch('authentication.verify_microsoft_token', return_value={'sub': 'fixture'}):
+            result = self.client.get('/api-key/current', headers={'X-MSAL-ID-Token': 'fixture-token'})
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(result.json['api_key'], self.static_key)
+        with mock.patch('authentication.verify_microsoft_token', return_value=None):
+            self.assertEqual(self.client.get('/api-key/current', headers={
+                'X-MSAL-ID-Token': 'placeholder',
+            }).status_code, 401)
+        os.environ.pop('ALL_FILTERS_CHART_API_KEY')
+        self.assertEqual(self.client.get('/api-key/current', headers=headers).status_code, 503)
 
     def test_wrong_or_missing_credentials(self):
         self.assertEqual(self.client.get('/protected').status_code, 401)
