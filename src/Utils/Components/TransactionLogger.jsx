@@ -1,4 +1,5 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
+import { readSavedTab, saveTab } from '../tabPreference';
 import { InputText } from 'primereact/inputtext';
 import { Dropdown } from 'primereact/dropdown';
 import { Button } from 'primereact/button';
@@ -9,7 +10,12 @@ import ApplicationTimeline from './ApplicationTimeline';
 import ManualReviewReport from '../../Components/ManualReviewReport';
 
 const TransactionLogger = ({ dates, requestedTransactions = [] }) => {
-    const [view, setView] = useState(() => (requestedTransactions || []).length ? 'transactions' : 'manual-review');
+    const [view, setView] = useState(() => (requestedTransactions || []).length
+        ? 'transactions'
+        : readSavedTab('reporting-dashboard.transaction-logger.active-tab', ['transactions', 'manual-review'], 'manual-review'));
+    useEffect(() => {
+        saveTab('reporting-dashboard.transaction-logger.active-tab', view);
+    }, [view]);
     const [requestedTxnInput, setRequestedTxnInput] = useState(
         (requestedTransactions || []).join(', ')
     );

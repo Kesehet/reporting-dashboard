@@ -21,7 +21,11 @@ test('provides navigation items instead of rendering menu configuration as JSX',
     expect(reports).toBeDefined();
     reports.command();
     expect(setPage).toHaveBeenCalledWith('Business Accounts Summary');
-    expect(items.some(item => item.label === 'API Key')).toBe(false);
+    const apiKey = items.find(item => item.label === 'API Key');
+    expect(apiKey).toBeDefined();
+    expect(apiKey.section).toBe('Administration');
+    apiKey.command();
+    expect(setPage).toHaveBeenCalledWith('API Key');
     const encryptionRotation = items.find(item => item.label === 'Key Rotation');
     expect(encryptionRotation).toBeDefined();
     encryptionRotation.command();
@@ -47,4 +51,17 @@ test('sign-out menu command uses the authorization service', () => {
     const { items } = createMenu();
     items.find(item => item.label === 'Sign Out').command();
     expect(logout).toHaveBeenCalledTimes(1);
+});
+
+test('navigation IDs match the report opened by each command', () => {
+    const { items, setPage } = createMenu();
+    const pages = items.filter(item => item.pageId);
+    expect(pages.length).toBeGreaterThan(0);
+    expect(new Set(pages.map(item => item.pageId)).size).toBe(pages.length);
+    for (const item of pages) {
+        item.command();
+        expect(setPage).toHaveBeenLastCalledWith(item.pageId);
+    }
+    expect(items.find(item => item.label === 'Analytics').pageId).toBe('Graphs');
+    expect(items.find(item => item.label === 'In_Branch Originated Report').pageId).toBe('BOR');
 });
