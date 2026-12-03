@@ -40,6 +40,7 @@ import UsageReportTab, { recordTabVisit } from './Components/UsageReportTab';
 import ManualReviewReport from './Components/ManualReviewReport';
 import CryptoRotationTab from './Components/CryptoRotationTab';
 import ApiKeyTab from './Components/ApiKeyTab';
+import { readSavedTab, saveTab } from './Utils/tabPreference';
 
 class PageErrorBoundary extends React.Component {
     constructor(props) {
@@ -94,8 +95,12 @@ function App() {
       });
     const [CorBFilter, setCorBFilter] = useState("All");
     
-    const [showPage, setPage] = useState("Customer Document Center");
-    //const [showPage, setPage] = useState("All Filters Table");
+    const [showPage, setPage] = useState(() => readSavedTab(
+        'reporting-dashboard.active-tab',
+        ReportHeaderComponent().map(item => item.pageId).filter(Boolean),
+        'Customer Document Center'
+    ));
+    const [pageLoading, setPageLoading] = useState(false);
     
     
     const [pageConfig, setPageConfig] = useState({
@@ -108,46 +113,43 @@ function App() {
     useEffect(() => {
         localStorage.setItem("CorBFilter", CorBFilter);
         // Set page to "loading" temporarily to show loading state
-        let pNow = showPage;
-        setPage("loading");
+        setPageLoading(true);
         pageConfig["Direct Deposit Switch Current Total DDS Amount"] = null
         pageConfig["Direct Deposit Switch Total Number of Successful Switches"] = null
-        setTimeout(() => {
-            setPage(pNow);
-        }, 1000);
+        const timer = setTimeout(() => setPageLoading(false), 1000);
+        return () => clearTimeout(timer);
     }, [CorBFilter]);
 
     useEffect(() => {
         // Set page to "loading" temporarily to show loading state
-        let pNow = showPage;
-        setPage("loading");
-        setTimeout(() => {
-            setPage(pNow);
-        }, 1000);
+        setPageLoading(true);
+        const timer = setTimeout(() => setPageLoading(false), 1000);
+        return () => clearTimeout(timer);
     }, [pageConfig]);
 
     useEffect(() => {
         if (!dates || dates.length !== 2 || !dates[0] || !dates[1]) {   return; }
         localStorage.setItem("start_date", dates[0].toISOString().split('T')[0]);
         localStorage.setItem("end_date", dates[1].toISOString().split('T')[0]);
-        let pNow = showPage;
         pageConfig["Direct Deposit Switch Current Total DDS Amount"] = null
         pageConfig["Direct Deposit Switch Total Number of Successful Switches"] = null
-        setPage("loading");
-        setTimeout(() => {
-            setPage(pNow);
-        }, 1000);
+        setPageLoading(true);
+        const timer = setTimeout(() => setPageLoading(false), 1000);
+        return () => clearTimeout(timer);
     }, [dates]);
 
     
 
     const loggedIn = new AuthorizationService('', '').isLoggedIn();
+    useEffect(() => {
+        if (loggedIn) saveTab('reporting-dashboard.active-tab', showPage);
+    }, [loggedIn, showPage]);
     const previousUsageTab = React.useRef(null);
     useEffect(() => {
-        if (!loggedIn || showPage === 'loading' || previousUsageTab.current === showPage) return;
+        if (!loggedIn || pageLoading || previousUsageTab.current === showPage) return;
         previousUsageTab.current = showPage;
         if (showPage !== 'Usage Report') recordTabVisit(showPage);
-    }, [loggedIn, showPage]);
+    }, [loggedIn, pageLoading, showPage]);
     if (!loggedIn) return <ReportLoginComponent />;
 
 
@@ -894,8 +896,8 @@ function App() {
             <SidebarLayout
                 items={ReportHeaderComponent(dates, setDates, CorBFilter, setCorBFilter, setPage)}
                 mainContent={
-                    <PageErrorBoundary resetKey={showPage} pageName={showPage}>
-                        {getPage(showPage)}
+                    <PageErrorBoundary resetKey={pageLoading ? 'loading' : showPage} pageName={showPage}>
+                        {getPage(pageLoading ? 'loading' : showPage)}
                     </PageErrorBoundary>
                 }
                 pageToShow={showPage}

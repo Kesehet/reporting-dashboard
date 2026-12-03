@@ -14,7 +14,7 @@ const SidebarLayout = ({ items, mainContent, pageToShow }) => {
     window.addEventListener('resize', resize);
     return () => window.removeEventListener('resize', resize);
   }, []);
-  const [activeItem, setActiveItem] = useState(pageToShow);
+  const activeItem = pageToShow;
 
   const toggleSidebar = () => setCollapsed(prev => !prev);
 
@@ -75,7 +75,7 @@ const SidebarLayout = ({ items, mainContent, pageToShow }) => {
                   if (item.items){
                     return (
                       <select
-                        className={`w3-bar-item w3-button w3-hover-light-grey ${activeItem === item.label ? 'w3-light-grey' : ''}`}
+                        className={`w3-bar-item w3-button w3-hover-light-grey ${activeItem === (item.pageId || item.label) ? 'w3-light-grey' : ''}`}
                         onChange={(e) => {
                           const selectedItem = item.items.find(subItem => subItem.label === e.target.value);
                           if (selectedItem && selectedItem.command) {
@@ -97,9 +97,9 @@ const SidebarLayout = ({ items, mainContent, pageToShow }) => {
                   return (
                     <button
                       key={idx}
-                      className={`w3-bar-item w3-button w3-hover-light-grey ${item.label} ${activeItem === item.label ? 'w3-white' : ''}`}
+                      className={`w3-bar-item w3-button w3-hover-light-grey ${item.label} ${activeItem === (item.pageId || item.label) ? 'w3-white' : ''}`}
+                      aria-current={item.pageId === activeItem ? 'page' : undefined}
                       onClick={() => {
-                        setActiveItem(item.label);
                         if (item.command) item.command();
                         if (isNarrow) setCollapsed(true);
                       }}
