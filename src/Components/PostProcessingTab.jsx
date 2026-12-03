@@ -98,12 +98,12 @@ export default function PostProcessingTab() {
                                 <tr key={run.id}>
                                     <td>{run.id}</td><td>{tasks[run.task]}</td><td>{statuses[run.status]}</td>
                                     <td>{new Date(run.started_at).toLocaleString()}</td>
-                                    <td>{run.finished_at ? new Date(run.finished_at).toLocaleString() : '—'}</td>
+                                    <td>{run.finished_at ? new Date(run.finished_at).toLocaleString() : '-'}</td>
                                     <td>{Object.keys(run.errors).length ? (
                                         <ul>{Object.entries(run.errors).map(([message, count]) => (
                                             <li key={message}>{message} ({count})</li>
                                         ))}</ul>
-                                    ) : '—'}</td>
+                                    ) : '-'}</td>
                                 </tr>
                             ))}
                         </tbody>

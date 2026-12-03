@@ -152,6 +152,8 @@ def charts(name):
     if identity is None:
         return unauthorized()
     g.usage_identity = identity.get('role', 'session')
+    if g.usage_identity not in ('msal', 'api_key'):
+        g.usage_claims = identity
     # Exact-code lookup is a live Journey Manager operation, not a dated SQL chart.
     # Bypass date validation, SQL connection and the generic chart cache.
     if name in ("Transaction Logger", "Transaction Logger Recent Txns"):

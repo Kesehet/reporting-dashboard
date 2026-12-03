@@ -196,7 +196,7 @@ export default function ManualReviewReport({ onApplicationSelect } = {}) {
                         <Column header="Manual Review notes" style={{ minWidth: '14rem' }}
                             body={row => row.notes.length ? <ul>{row.notes.map(note =>
                                 <li key={note} style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{note}</li>
-                            )}</ul> : '—'} />
+                            )}</ul> : '-'} />
                     </DataTable>
                 </section>
             </>}
