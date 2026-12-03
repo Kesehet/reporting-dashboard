@@ -80,7 +80,7 @@ export default function CryptoRotationTab() {
         <div className="crypto-metrics">
           <div><span>Rows scanned</span><strong>{job?.preflight?.scanned ?? job?.processed ?? 0}</strong></div>
           <div><span>Rows updated</span><strong>{job?.updated ?? 0}</strong></div>
-          <div><span>Preflight failures</span><strong>{job?.preflight?.failures ?? '—'}</strong></div>
+          <div><span>Preflight failures</span><strong>{job?.preflight?.failures ?? '-'}</strong></div>
         </div>
         {job?.run_id && <p className="crypto-help">Recovery run ID: <code>{job.run_id}</code></p>}
         {(job?.preflight?.examples || []).map((example, idx) => (
@@ -91,7 +91,7 @@ export default function CryptoRotationTab() {
       <section className="crypto-panel" aria-label="Historical keyring">
         <div className="crypto-panel-title"><h2>Historical keys</h2></div>
         <div className="crypto-metrics">
-          <div><span>Stored keys</span><strong>{keyring?.keys?.length ?? '—'}</strong></div>
+          <div><span>Stored keys</span><strong>{keyring?.keys?.length ?? '-'}</strong></div>
           <div><span>Current key</span><strong className="crypto-small">{keyring?.current_id || 'Not created'}</strong></div>
         </div>
         <div className="crypto-keylist">

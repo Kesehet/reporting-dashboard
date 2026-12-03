@@ -36,7 +36,7 @@ function ReportTable({ title, rows, tab = false, chart = false }) {
 }
 
 export default function UsageReportTab() {
-    const [report, setReport] = useState({ api: [], chart: [], tab: [], hourly: [], cache_warm_requests: 0 });
+    const [report, setReport] = useState({ api: [], chart: [], tab: [], hourly: [], cache_warm_requests: 0, requester_activity: [] });
     const [refresh, setRefresh] = useState(0);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
@@ -76,7 +76,7 @@ export default function UsageReportTab() {
     return (
         <div className="w3-container w3-card-4" style={{ padding: '24px' }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <h2>Usage Report — Last 24 Hours</h2>
+                <h2>Usage Report: Last 30 Days</h2>
                 <Button label="Refresh" icon="pi pi-refresh" outlined disabled={loading}
                     onClick={() => setRefresh(value => value + 1)} />
             </div>
@@ -101,6 +101,21 @@ export default function UsageReportTab() {
                 </DataTable>
             </section>
             <ReportTable title="APIs" rows={report.api} />
+            <section style={{ marginTop: '24px' }}>
+                <h3>Requester activity</h3>
+                <DataTable value={report.requester_activity || []} paginator rows={25}
+                    rowsPerPageOptions={[10, 25, 50]} sortField="count" sortOrder={-1}
+                    stripedRows showGridlines scrollable emptyMessage="No records">
+                    <Column field="actor" header="Username" body={row => row.actor || (row.source === 'api-client' ? 'API' : 'Unknown')} sortable filter />
+                    <Column field="actor_status" header="Identity" body={row => ({ verified: 'Verified', reported: 'Reported', 'not-applicable': 'Not applicable' })[row.actor_status] || 'Unknown'} sortable />
+                    <Column field="source" header="Source" body={row => row.source === 'api-client' ? 'API' : 'Dashboard'} sortable filter />
+                    <Column field="kind" header="Type" sortable filter />
+                    <Column field="name" header="Request" sortable filter />
+                    <Column field="method" header="Method" sortable />
+                    <Column field="count" header="Count" sortable />
+                    <Column field="last_used" header="Last used" body={row => new Date(row.last_used * 1000).toLocaleString()} sortable />
+                </DataTable>
+            </section>
             <section style={{ marginTop: '24px' }}>
                 <h3>Hourly activity</h3>
                 <DataTable value={hourly} paginator rows={12} stripedRows showGridlines emptyMessage="No records">
