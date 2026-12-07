@@ -110,7 +110,8 @@ class FluentAPITransactionSearch:
                    end_date: str,
                    form_code: str,
                    just_tracking_code: bool,
-                   full_response: bool
+                   full_response: bool,
+                   include_transaction_ids: bool = False
                    ) -> Dict[str, Any]:
             
         all_possible_results = []
@@ -259,6 +260,8 @@ class FluentAPITransactionSearch:
                     del result["aa_call"]
 
                 
+                if include_transaction_ids:
+                    result['_transaction_id'] = str(txn_id)
                 all_possible_results.append(result)
             if tracking_code and all_transactions:
                 break
@@ -273,10 +276,13 @@ def search_txn(params: Dict, start_date: str, end_date: str, just_tracking_code:
     tracking_codes = list(dict.fromkeys(code.strip() for code in str(params.get("tracking_codes") or "").split(",") if code.strip())) or [""]
     form_code = params.get("form_code", "fnb-consumer")
     full_response = params.get("full_response", False)
+    include_ids = (not just_tracking_code and not any(tracking_codes)
+                   and str(params.get('include_transaction_ids', '')).lower() == 'true')
     result = []
     for tracking_code in tracking_codes:
         result.append(
-            searcher.search_txn(tracking_code, start_date, end_date, form_code, just_tracking_code, full_response)
+            searcher.search_txn(tracking_code, start_date, end_date, form_code, just_tracking_code, full_response,
+                                **({'include_transaction_ids': True} if include_ids else {}))
         )
         # with open(f".cache_requests/{tracking_code}_cached.json", "w") as f:
         #     f.write(json.dumps(searcher.search_txn(tracking_code, start_date, end_date, form_code, just_tracking_code, full_response=True), indent=4))
@@ -293,10 +299,14 @@ def search_txn(params: Dict, start_date: str, end_date: str, just_tracking_code:
             "headers" : ["-"],
             "rows" : [["No txns found"]]
         }
-    return {
+    row_ids = [item.pop("_transaction_id") for item in final_result] if include_ids else None
+    response = {
         "headers": list(final_result[0].keys()),
-        "rows": [list(item.values()) for item in  final_result ]
+        "rows": [list(item.values()) for item in final_result]
     }
+    if include_ids:
+        response["row_ids"] = row_ids
+    return response
     
 
 
