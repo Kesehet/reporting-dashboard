@@ -506,6 +506,7 @@ def manual_review():
         current_app.logger.warning("Manual Review Workspace query failed: %s", type(error).__name__)
         return jsonify(error="Journey Manager could not return the Manual Review history."), 502
 
+    archive_saved = persist_live_reviews(live)
     try:
         channels = channels_for([row["application_id"] for row in rows if not row["channel"]])
     except Exception as error:
@@ -514,5 +515,4 @@ def manual_review():
 
     for row in rows:
         row["channel"] = row["channel"] or channels.get(row["application_id"], "Unknown")
-    archive_saved = persist_live_reviews(live)
     return jsonify(rows=rows, historical=historical, archive_saved=archive_saved)
