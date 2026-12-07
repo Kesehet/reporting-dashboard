@@ -5,9 +5,67 @@ import { Dropdown } from 'primereact/dropdown';
 import { Button } from 'primereact/button';
 import '../../Styles/transactionLogger.css';
 import ChartCard from './ChartCard';
+import ChartDataService from '../../Services/ChartDataService';
+import { loggerDays, combineLoggerDays, fetchLoggerDays } from '../transactionLoggerDays';
 import FNBDataTable from './FNBDataTable';
 import ApplicationTimeline from './ApplicationTimeline';
 import ManualReviewReport from '../../Components/ManualReviewReport';
+
+const DailyTransactionResults = ({ startDate, endDate, formCode }) => {
+    const days = useMemo(() => {
+        try { return loggerDays(startDate, endDate); }
+        catch { return null; }
+    }, [startDate, endDate]);
+    const [requestedDays, setRequestedDays] = useState(() => days || []);
+    const [result, setResult] = useState(() => ({
+        batches: new Map(), failures: new Set(), loading: Boolean(days?.length)
+    }));
+
+    useEffect(() => {
+        if (!days || !requestedDays.length) return;
+        const controller = new AbortController();
+        setResult(previous => ({ ...previous, loading: true }));
+        fetchLoggerDays(requestedDays, day => new ChartDataService('Transaction Logger', {
+            start_date: day, end_date: day, form_code: formCode,
+            include_transaction_ids: 'true', showComma: 'false',
+        }).getChart({ throwOnError: true, signal: controller.signal }), (day, batch, error) => {
+            setResult(previous => {
+                const batches = new Map(previous.batches);
+                const failures = new Set(previous.failures);
+                if (error) failures.add(day);
+                else {
+                    failures.delete(day);
+                    batches.set(day, batch);
+                }
+                return { ...previous, batches, failures };
+            });
+        }, controller.signal).then(() => {
+            if (!controller.signal.aborted) setResult(previous => ({ ...previous, loading: false }));
+        });
+        return () => controller.abort();
+    }, [days, requestedDays, formCode]);
+
+    const table = useMemo(() => combineLoggerDays(days || [], result.batches), [days, result.batches]);
+    const complete = !result.loading && !result.failures.size && result.batches.size === days?.length;
+    if (!days) return <p role="alert">Invalid date range.</p>;
+
+    return <>
+        {result.loading && <p role="status">Loading transactions...</p>}
+        {!result.loading && result.failures.size > 0 && <div role="alert">
+            Some dates could not be loaded. Results are incomplete.
+            <Button type="button" label="Retry failed dates" icon="pi pi-refresh"
+                onClick={() => {
+                    setResult(previous => ({ ...previous, loading: true }));
+                    setRequestedDays([...result.failures]);
+                }} />
+        </div>}
+        {complete && <p role="status">Total transactions: {table.rows.length.toLocaleString()}</p>}
+        {table.rows.length > 0 && <FNBDataTable data={table} styleNow={{ width: '100%' }}
+            disableExport={!complete} exportName="Transaction Logger"
+            rowDetails={row => <ApplicationTimeline trackingCode={row.tracking_code} />} />}
+        {complete && table.rows.length === 0 && <p>No transactions found.</p>}
+    </>;
+};
 
 const TransactionLogger = ({ dates, requestedTransactions = [] }) => {
     const [view, setView] = useState(() => (requestedTransactions || []).length
@@ -107,9 +165,11 @@ const TransactionLogger = ({ dates, requestedTransactions = [] }) => {
                             {requestedTransactionFilter.length ? 'Transaction search results' : 'Recent transactions'}
                         </h2>
                         <p>{exactSearch ? "All forms and available dates" : startDate + " through " + endDate}</p>
-                        <FNBDataTable key={JSON.stringify(tableParams)} data="Transaction Logger"
+                        {exactSearch ? <FNBDataTable key={JSON.stringify(tableParams)} data="Transaction Logger"
                             extraParams={tableParams} styleNow={{ width: '100%' }}
                             rowDetails={row => <ApplicationTimeline trackingCode={row.tracking_code} />} />
+                            : <DailyTransactionResults key={JSON.stringify(tableParams)}
+                                startDate={startDate} endDate={endDate} formCode={selectedFormCode} />}
                     </section>
                 </div>
             }

@@ -9,6 +9,7 @@ import os
 import time
 from typing import Any, Dict, Optional
 import hashlib
+import tempfile
 import requests
 from requests.auth import HTTPBasicAuth
 from config import get_env_value
@@ -50,35 +51,61 @@ class FluentAPIBase:
         cache_key = json.dumps([method, url, self.username, data], sort_keys=True)
         filepath = os.path.join(cache_dir, hashlib.sha256(cache_key.encode("utf-8")).hexdigest() + ".json")
 
-        if use_cache and os.path.exists(filepath):         
-            if debug:             
-                print(f"Loading cached response: {filepath}")         
+        def cacheable(value):
+            # Error responses are not data, and a list query must return a list.
+            if url.endswith("/txnquery/listValues") or url.endswith("/jobquery/listValues"):
+                return isinstance(value, list)
+            return value is not None and not (isinstance(value, dict) and
+                (value.get("error") or value.get("status") == "error"))
 
-            with open(filepath, "r", encoding="utf-8") as f:
-                try:             
-                    return json.load(f)
-                except:
-                    pass
-        else:
-            if debug:
-                print(f"{filepath}")
+        if use_cache and os.path.exists(filepath):
+            try:
+                with open(filepath, "r", encoding="utf-8") as f:
+                    cached = json.load(f)
+                if cacheable(cached):
+                    if debug:
+                        print(f"Loading cached response: {filepath}")
+                    return cached
+            except (OSError, ValueError):
+                pass
+        elif debug:
+            print(f"{filepath}")
 
         for attempt in range(retries):
             try:
                 
                 if method == "POST":
-                    r = self.session.post(url, json=data, timeout=self.timeout).text
+                    response = self.session.post(url, json=data, timeout=self.timeout)
                 if method == "GET":
-                    r = self.session.get(url, json=data, timeout=self.timeout).text
+                    response = self.session.get(url, json=data, timeout=self.timeout)
                     
+                response.raise_for_status()
+                r = response.text
                 if debug:
                     print("Response from Server", r)
 
                 r = json.loads(r)
 
-                if use_cache:
-                    with open(filepath, "w", encoding="utf-8") as f:
-                        json.dump(r, f, indent=2)
+                if use_cache and cacheable(r):
+                    # Daily requests may share transaction-detail cache entries.
+                    # Publish a complete JSON file atomically, never a partial write.
+                    temp_path = None
+                    try:
+                        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
+                                dir=cache_dir, prefix=".jm-cache-", delete=False) as f:
+                            temp_path = f.name
+                            json.dump(r, f, indent=2)
+                        os.replace(temp_path, filepath)
+                        temp_path = None
+                    except OSError:
+                        # A cache write failure must not discard a successful JM response.
+                        pass
+                    finally:
+                        if temp_path:
+                            try:
+                                os.unlink(temp_path)
+                            except OSError:
+                                pass
                 
                 return r
                 
@@ -110,7 +137,8 @@ class FluentAPITransactionSearch:
                    end_date: str,
                    form_code: str,
                    just_tracking_code: bool,
-                   full_response: bool
+                   full_response: bool,
+                   include_transaction_ids: bool = False
                    ) -> Dict[str, Any]:
             
         all_possible_results = []
@@ -199,6 +227,8 @@ class FluentAPITransactionSearch:
                     '/txnquery/firstValue', 
                     data = {"setId": str(txn_id), "withPropertyMap": True}, retries=1, delay=2, **request_options)
                 
+                if include_transaction_ids and (not isinstance(property_response, dict) or property_response.get("error") or property_response.get("status") == "error"):
+                    raise TransactionSearchError("Journey Manager transaction properties could not be loaded")
                 result["properties"] = property_response.get("propertyMap",{})
 
                 result["isBankerAssisted"] = result.get("properties",{}).get("isBankerAssisted", "")
@@ -238,6 +268,8 @@ class FluentAPITransactionSearch:
                         f'/transactions/v1/{txn_id}', method="GET", retries=1, delay=2, data={}, debug=False, is_fluent_api=False, **request_options
                     )
                 
+                if include_transaction_ids and (not isinstance(result["aa_call"], dict) or result["aa_call"].get("error") or result["aa_call"].get("status") == "error"):
+                    raise TransactionSearchError("Journey Manager transaction details could not be loaded")
                 result["submissionGroupNames"] = result["aa_call"].get("submissionGroupNames", "")
                 result["Form Status"] = result.get("transaction",{}).get("formStatus", "Missing Form Status")
                 
@@ -259,6 +291,8 @@ class FluentAPITransactionSearch:
                     del result["aa_call"]
 
                 
+                if include_transaction_ids:
+                    result['_transaction_id'] = str(txn_id)
                 all_possible_results.append(result)
             if tracking_code and all_transactions:
                 break
@@ -273,10 +307,13 @@ def search_txn(params: Dict, start_date: str, end_date: str, just_tracking_code:
     tracking_codes = list(dict.fromkeys(code.strip() for code in str(params.get("tracking_codes") or "").split(",") if code.strip())) or [""]
     form_code = params.get("form_code", "fnb-consumer")
     full_response = params.get("full_response", False)
+    include_ids = (not just_tracking_code and not any(tracking_codes)
+                   and str(params.get('include_transaction_ids', '')).lower() == 'true')
     result = []
     for tracking_code in tracking_codes:
         result.append(
-            searcher.search_txn(tracking_code, start_date, end_date, form_code, just_tracking_code, full_response)
+            searcher.search_txn(tracking_code, start_date, end_date, form_code, just_tracking_code, full_response,
+                                **({'include_transaction_ids': True} if include_ids else {}))
         )
         # with open(f".cache_requests/{tracking_code}_cached.json", "w") as f:
         #     f.write(json.dumps(searcher.search_txn(tracking_code, start_date, end_date, form_code, just_tracking_code, full_response=True), indent=4))
@@ -293,10 +330,14 @@ def search_txn(params: Dict, start_date: str, end_date: str, just_tracking_code:
             "headers" : ["-"],
             "rows" : [["No txns found"]]
         }
-    return {
+    row_ids = [item.pop("_transaction_id") for item in final_result] if include_ids else None
+    response = {
         "headers": list(final_result[0].keys()),
-        "rows": [list(item.values()) for item in  final_result ]
+        "rows": [list(item.values()) for item in final_result]
     }
+    if include_ids:
+        response["row_ids"] = row_ids
+    return response
     
 
 

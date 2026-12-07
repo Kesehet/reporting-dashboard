@@ -8,7 +8,7 @@ import 'primereact/resources/primereact.min.css';
 import 'primeicons/primeicons.css';
 import { Button } from 'primereact/button';
 
-const FNBDataTable = ({ data, extraParams = {}, styleNow = {}, rowDetails = null }) => {
+const FNBDataTable = ({ data, extraParams = {}, styleNow = {}, rowDetails = null, disableExport = false, exportName = null }) => {
 
     data = dataParser(data);
 
@@ -47,7 +47,7 @@ const FNBDataTable = ({ data, extraParams = {}, styleNow = {}, rowDetails = null
         return <p>Loading...</p>;
     }
 
-    const formattedRows = TableData.rows.map((row) => {
+    const formattedRows = TableData.rows.map((row, rowIndex) => {
         const rowData = {};
 
         TableData.headers.forEach((header, colIndex) => {
@@ -58,6 +58,7 @@ const FNBDataTable = ({ data, extraParams = {}, styleNow = {}, rowDetails = null
             }
         });
 
+        if (TableData.row_ids) rowData._loggerRowId = TableData.row_ids[rowIndex];
         return rowData;
     });
 
@@ -181,7 +182,7 @@ const FNBDataTable = ({ data, extraParams = {}, styleNow = {}, rowDetails = null
 
         const link = document.createElement('a');
         link.setAttribute('href', url);
-        link.setAttribute('download', data + '.csv');
+        link.setAttribute('download', (exportName || data) + '.csv');
         link.style.visibility = 'hidden';
 
         document.body.appendChild(link);
@@ -209,12 +210,13 @@ const FNBDataTable = ({ data, extraParams = {}, styleNow = {}, rowDetails = null
                 label="Export as CSV"
                 icon="pi pi-download"
                 onClick={exportCSV}
+                disabled={disableExport}
                 className="mb-3"
             />
 
             <DataTable
                 value={formattedRows}
-                {...(rowDetails ? { dataKey: 'tracking_code', expandedRows,
+                {...(rowDetails ? { dataKey: TableData.row_ids ? '_loggerRowId' : 'tracking_code', expandedRows,
                     onRowToggle: event => setExpandedRows(event.data), rowExpansionTemplate: rowDetails } : {})}
                 className="p-datatable-striped"
                 paginator

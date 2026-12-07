@@ -7,7 +7,7 @@ class ChartDataService {
         this.extraParams = extraParams;
     }
 
-    async getChart({ throwOnError = false } = {}) {
+    async getChart({ throwOnError = false, signal } = {}) {
         try {
             const startDate = localStorage.getItem("start_date");
             const endDate = localStorage.getItem("end_date");
@@ -34,6 +34,7 @@ class ChartDataService {
 
                 const response = await fetch(fullUrl, {
                     credentials: 'same-origin',
+                    signal,
                     headers: {
                         'Content-Type': 'application/json',
                         ...sessionHeaders(),
@@ -53,6 +54,7 @@ class ChartDataService {
                 const fullUrl = `${this.url}?${extraGetParams}`;
                 const response = await fetch(fullUrl, {
                     credentials: 'same-origin',
+                    signal,
                     headers: {
                         'Content-Type': 'application/json',
                         ...sessionHeaders(),
@@ -68,7 +70,7 @@ class ChartDataService {
             
             
         } catch (error) {
-            console.error(error);
+            if (error.name !== 'AbortError') console.error(error);
             if (throwOnError) throw error;
             return "Unknown Error Occurred.";
         }
