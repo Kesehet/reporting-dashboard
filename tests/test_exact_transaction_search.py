@@ -1,10 +1,12 @@
 from pathlib import Path
 import sys
+import os
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api-server"))
-from report_modules.search_txn import FluentAPITransactionSearch, search_txn
+from report_modules.search_txn import FluentAPIBase, FluentAPITransactionSearch, search_txn
 
 
 class ExactTransactionSearchTests(unittest.TestCase):
@@ -50,3 +52,43 @@ class ExactTransactionSearchTests(unittest.TestCase):
             factory.return_value.search_txn.return_value = []
             search_txn({"tracking_codes": "C-ONE, , B-TWO,C-ONE,"}, None, None, False)
             self.assertEqual([call.args[0] for call in factory.return_value.search_txn.call_args_list], ["C-ONE", "B-TWO"])
+
+    def test_daily_batch_preserves_columns_and_exposes_stable_ids(self):
+        client = Mock()
+        client.make_request.side_effect = [
+            [{"id": 9007199254740993, "trackingCode": "SAME", "formName": "Form"}],
+            [], [],
+            {"propertyMap": {}}, {"submissionGroupNames": []},
+        ]
+        with patch("report_modules.search_txn.FluentAPITransactionSearch",
+                   return_value=FluentAPITransactionSearch(client)):
+            result = search_txn({"form_code": "fnb-consumer", "include_transaction_ids": "true"},
+                                "2026-11-01", "2026-11-01", False)
+        self.assertEqual(result["row_ids"], ["9007199254740993"])
+        self.assertNotIn("_transaction_id", result["headers"])
+        self.assertIn("tracking_code", result["headers"])
+        self.assertEqual(result["rows"][0][result["headers"].index("tracking_code")], "SAME")
+        for call in client.make_request.call_args_list[:3]:
+            self.assertEqual(call.kwargs["data"]["setStartDate"], "2026-11-01T00:00:00 MDT")
+            self.assertEqual(call.kwargs["data"]["setEndDate"], "2026-11-01T23:59:59 MDT")
+            self.assertTrue(call.kwargs.get("use_cache", True))
+
+    def test_jm_cache_reuses_success_and_does_not_cache_invalid_list_response(self):
+        client = FluentAPIBase("https://example.test/fluentapi", username="test", password="test")
+        client.session = Mock()
+        bad = Mock(text='{"error":"unavailable"}')
+        good = Mock(text='[{"id":1}]')
+        client.session.post.side_effect = [bad, good]
+        original = os.getcwd()
+        with tempfile.TemporaryDirectory() as directory:
+            try:
+                os.chdir(directory)
+                payload = {"setStartDate": "2026-11-01T00:00:00 MDT"}
+                self.assertEqual(client.make_request("/txnquery/listValues", payload), {"error": "unavailable"})
+                self.assertEqual(client.make_request("/txnquery/listValues", payload), [{"id": 1}])
+                self.assertEqual(client.make_request("/txnquery/listValues", payload), [{"id": 1}])
+                self.assertEqual(client.session.post.call_count, 2)
+                self.assertEqual(len(list(Path("jm_cache").glob("*.json"))), 1)
+                self.assertEqual(len(list(Path("jm_cache").glob(".jm-cache-*"))), 0)
+            finally:
+                os.chdir(original)
