@@ -139,8 +139,8 @@ export default function ManualReviewReport({ onApplicationSelect } = {}) {
         event.preventDefault();
         let days;
         try {
+            if ((Date.parse(end) - Date.parse(start)) / 86400000 > 30) throw new Error('Select an application creation date range of 1 to 31 days.');
             days = loggerDays(start, end);
-            if (days.length > 31) throw new Error('Select an application creation date range of 1 to 31 days.');
         } catch (failure) {
             setError(failure.message);
             return;
