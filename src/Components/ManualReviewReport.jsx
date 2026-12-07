@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { DataTable } from 'primereact/datatable';
 import { Button } from 'primereact/button';
 import { Tag } from 'primereact/tag';
@@ -7,6 +7,8 @@ import { Column } from 'primereact/column';
 import sessionHeaders from '../Services/sessionHeaders';
 
 import apiBaseUrl from '../Services/apiBaseUrl';
+import { loggerDays, fetchDayBatches } from '../Utils/transactionLoggerDays';
+import { combineManualReviewDays, validateManualReviewBatch } from '../Utils/manualReviewDays';
 
 function localDate(date) {
     const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
@@ -53,7 +55,8 @@ export default function ManualReviewReport({ onApplicationSelect } = {}) {
         return localDate(date);
     });
     const [query, setQuery] = useState(null);
-    const [rows, setRows] = useState(null);
+    const [batches, setBatches] = useState(() => new Map());
+    const [failedDays, setFailedDays] = useState(() => new Map());
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState('');
     const [type, setType] = useState('');
@@ -63,28 +66,34 @@ export default function ManualReviewReport({ onApplicationSelect } = {}) {
     useEffect(() => {
         if (!query) return undefined;
         const controller = new AbortController();
-        const params = new URLSearchParams({ start_date: query.start, end_date: query.end });
-        async function load() {
-            try {
-                const response = await fetch(`${apiBaseUrl()}/reports/manual-review?${params}`, {
-                    headers: sessionHeaders(),
-                    cache: 'no-store',
-                    signal: controller.signal,
-                });
-                const result = await response.json();
-                if (!response.ok) throw new Error(result.error || 'Unable to load Manual Review.');
-                if (!controller.signal.aborted) {
-                    setRows(result.rows);
-                }
-            } catch (failure) {
-                if (!controller.signal.aborted) setError(failure.message);
-            } finally {
-                if (!controller.signal.aborted) setLoading(false);
-            }
-        }
-        load();
+        const fetchDay = async day => {
+            const params = new URLSearchParams({ start_date: day, end_date: day, daily_batch: 'true' });
+            const response = await fetch(`${apiBaseUrl()}/reports/manual-review?${params}`, {
+                headers: sessionHeaders(),
+                cache: 'no-store',
+                signal: controller.signal,
+            });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || 'Unable to load Manual Review.');
+            return result;
+        };
+        fetchDayBatches(query.pending, fetchDay, (day, batch, failure) => {
+            setFailedDays(previous => {
+                const next = new Map(previous);
+                if (failure) next.set(day, failure.message);
+                else next.delete(day);
+                return next;
+            });
+            if (!failure) setBatches(previous => new Map(previous).set(day, batch));
+        }, controller.signal, 2, validateManualReviewBatch).then(() => {
+            if (!controller.signal.aborted) setLoading(false);
+        });
         return () => controller.abort();
     }, [query]);
+
+    const rows = useMemo(() => query ? combineManualReviewDays(query.days, batches) : null, [query, batches]);
+    const complete = Boolean(query && !loading && !failedDays.size && batches.size === query.days.length);
+    const archiveWarning = [...batches.values()].some(batch => batch.archive_saved === false);
 
     const filtered = (rows || []).filter(row =>
         (!type || row.application_type === type) && (!channel || row.channel === channel));
@@ -95,7 +104,7 @@ export default function ManualReviewReport({ onApplicationSelect } = {}) {
         (completion === 'completed' ? row.completed : !row.completed));
 
     function exportReport() {
-        if (!query || !rows) return;
+        if (!complete || !rows) return;
         const records = [
             ['Manual Review Report'],
             ['Created from', query.start],
@@ -128,10 +137,19 @@ export default function ManualReviewReport({ onApplicationSelect } = {}) {
 
     function run(event) {
         event.preventDefault();
-        setRows(null);
+        let days;
+        try {
+            if ((Date.parse(end) - Date.parse(start)) / 86400000 > 30) throw new Error('Select an application creation date range of 1 to 31 days.');
+            days = loggerDays(start, end);
+        } catch (failure) {
+            setError(failure.message);
+            return;
+        }
+        setBatches(new Map());
+        setFailedDays(new Map());
         setError('');
         setLoading(true);
-        setQuery({ start, end });
+        setQuery({ start, end, days, pending: days });
     }
 
     return (
@@ -146,11 +164,22 @@ export default function ManualReviewReport({ onApplicationSelect } = {}) {
                         onChange={event => setEnd(event.target.value)} /></label>
                     <Button type="submit" label="Run report" icon="pi pi-search" loading={loading} />
                     <Button type="button" label="Export CSV" icon="pi pi-download"
-                        onClick={exportReport} disabled={!rows || loading} />
+                        onClick={exportReport} disabled={!complete} />
                 </form>
             </header>
 
             {error && <div className="manual-review__message" role="alert">{error}</div>}
+            {loading && <div className="manual-review__message" role="status">Loading applications...</div>}
+            {!loading && failedDays.size > 0 && <div className="manual-review__message" role="alert">
+                Some dates could not be loaded. Results are incomplete.
+                <Button type="button" label="Retry failed dates" icon="pi pi-refresh" onClick={() => {
+                    setLoading(true);
+                    setQuery(previous => ({ ...previous, pending: [...failedDays.keys()] }));
+                }} />
+            </div>}
+            {!loading && archiveWarning && <div className="manual-review__message" role="alert">
+                Some live Workspace records could not be saved to the database. Run the report again to retry.
+            </div>}
             {rows && <>
 
                 <section className="manual-review__panel">
@@ -170,15 +199,15 @@ export default function ManualReviewReport({ onApplicationSelect } = {}) {
                     </div>
 
                     <dl className="manual-review__metrics" aria-live="polite">
-                        <div><dt>Sent to Manual Review</dt><dd>{filtered.length}</dd></div>
-                        <div><dt>Completed after Manual Review</dt><dd>{completed}</dd></div>
-                        <div><dt>Not completed after Manual Review</dt><dd>{incomplete}</dd></div>
+                        <div><dt>Sent to Manual Review</dt><dd>{complete ? filtered.length : "..."}</dd></div>
+                        <div><dt>Completed after Manual Review</dt><dd>{complete ? completed : "..."}</dd></div>
+                        <div><dt>Not completed after Manual Review</dt><dd>{complete ? incomplete : "..."}</dd></div>
                     </dl>
                 </section>
                 <section className="manual-review__panel">
                     <h2>Applications</h2>
-                    <DataTable size="small" stripedRows value={displayed} dataKey="application_id" paginator rows={25} scrollable
-                        emptyMessage="No applications match these filters.">
+                    {(rows.length > 0 || complete) && <DataTable size="small" stripedRows value={displayed} dataKey="application_id" paginator rows={25} scrollable
+                        emptyMessage={complete ? "No applications match these filters." : "No matching applications loaded yet."}>
                         <Column field="application_id" header="Application ID" sortable
                             body={row => onApplicationSelect ? (
                                 <Button type="button" link label={row.application_id}
@@ -197,7 +226,7 @@ export default function ManualReviewReport({ onApplicationSelect } = {}) {
                             body={row => row.notes.length ? <ul>{row.notes.map(note =>
                                 <li key={note} style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{note}</li>
                             )}</ul> : '—'} />
-                    </DataTable>
+                    </DataTable>}
                 </section>
             </>}
         </section>

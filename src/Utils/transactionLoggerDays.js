@@ -52,14 +52,18 @@ export function validateLoggerBatch(batch) {
     return batch;
 }
 
-export async function fetchLoggerDays(days, fetchDay, onDay, signal, concurrency = 3) {
+export function fetchLoggerDays(days, fetchDay, onDay, signal, concurrency = 3) {
+    return fetchDayBatches(days, fetchDay, onDay, signal, concurrency, validateLoggerBatch);
+}
+
+export async function fetchDayBatches(days, fetchDay, onDay, signal, concurrency, validate) {
     let next = 0;
     const worker = async () => {
         while (!signal?.aborted && next < days.length) {
             const day = days[next++];
             let batch, error;
             try {
-                batch = validateLoggerBatch(await fetchDay(day));
+                batch = validate(await fetchDay(day));
             } catch (caught) {
                 error = caught || new Error('Transaction request failed');
             }

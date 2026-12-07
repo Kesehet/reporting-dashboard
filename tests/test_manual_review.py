@@ -3,10 +3,10 @@ from pathlib import Path
 import sys
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api-server"))
-from report_modules.manual_review import archived_review_jobs, build_report, combine_review_jobs, job_rows
+from report_modules.manual_review import archived_review_jobs, build_report, combine_review_jobs, job_rows, persist_live_reviews
 
 
 class ManualReviewReportTests(unittest.TestCase):
@@ -194,3 +194,29 @@ class ManualReviewReportTests(unittest.TestCase):
         self.assertTrue(row["completed"])
         self.assertFalse(row["archived"])
         cursor.close.assert_called_once()
+
+
+    def test_live_results_are_saved_to_existing_workspace_archive(self):
+        jobs = [{"jobRefNumber": "C-A1"}, {"jobRefNumber": "B-B1"}]
+        with patch("DB.SQLConn") as sql_factory, patch("report_modules.workspace_archive.save_snapshot") as save:
+            sql = sql_factory.return_value
+            self.assertTrue(persist_live_reviews(jobs))
+            self.assertEqual(save.call_count, 2)
+            save.assert_any_call(sql.connection, "C-A1", jobs[0])
+            save.assert_any_call(sql.connection, "B-B1", jobs[1])
+            sql.disconnect.assert_called_once()
+        with patch("DB.SQLConn") as sql_factory:
+            self.assertTrue(persist_live_reviews([]))
+            sql_factory.assert_not_called()
+
+    def test_daily_merge_metadata_preserves_existing_report_fields(self):
+        now = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        job = {"jobRefNumber": "C-A1", "steps": [{
+            "name": "Manual Review", "status": "In Progress",
+            "timeCreated": "2026-11-30T23:00:00Z"
+        }]}
+        row, = build_report([job], now)
+        daily, = build_report([job], now, include_merge_metadata=True)
+        self.assertEqual(daily.pop("_latest_review_started"), "2026-11-30T23:00:00+00:00")
+        self.assertEqual(daily.pop("_review_notes"), [{"started": "2026-11-30T23:00:00+00:00", "notes": []}])
+        self.assertEqual(row, daily)

@@ -276,7 +276,7 @@ def review_visits(job, transactions, now):
         }
 
 
-def build_report(jobs, now):
+def build_report(jobs, now, *, include_merge_metadata=False):
     by_application = defaultdict(list)
     seen_jobs = set()
     for job in jobs:
@@ -307,7 +307,7 @@ def build_report(jobs, now):
             and latest["application_finished"] >= latest["finished"]
             and not any(visit["active"] for visit in visits)
         )
-        rows.append({
+        row = {
             "application_id": code,
             "application_type": "Business" if code.startswith("B-") else "Consumer",
             "channel": latest["channel"],
@@ -319,7 +319,12 @@ def build_report(jobs, now):
             "in_review": any(visit["active"] for visit in visits),
             "completed": completed,
             "archived": latest.get("archived", False),
-        })
+        }
+        if include_merge_metadata:
+            row["_latest_review_started"] = latest["started"].isoformat() if latest["started"] else None
+            row["_review_notes"] = [{"started": visit["started"].isoformat() if visit["started"] else None,
+                                     "notes": visit["notes"]} for visit in visits]
+        rows.append(row)
     return rows
 
 
@@ -385,6 +390,32 @@ def combine_review_jobs(archived, live):
     return list(jobs.values())
 
 
+def persist_live_reviews(jobs):
+    """Use the existing WorkspaceExtract archive; do not cache report responses."""
+    if not jobs:
+        return True
+    from DB import SQLConn
+    from report_modules.workspace_archive import save_snapshot
+    sql = SQLConn()
+    success = True
+    try:
+        sql.connect()
+        if not sql.connection:
+            raise RuntimeError("Reporting database connection unavailable.")
+        for job in jobs:
+            try:
+                save_snapshot(sql.connection, job["jobRefNumber"], job)
+            except Exception as error:
+                success = False
+                current_app.logger.error("Manual Review snapshot write failed: %s", type(error).__name__)
+    except Exception as error:
+        success = False
+        current_app.logger.error("Manual Review archive connection failed: %s", type(error).__name__)
+    finally:
+        sql.disconnect()
+    return success
+
+
 def channels_for(codes):
     if not codes:
         return {}
@@ -443,6 +474,7 @@ def manual_review():
 
     from DB import WorkspaceExtract
 
+    merge_metadata = request.args.get("daily_batch") == "true"
     now = datetime.now(timezone.utc)
     cutoff = now.date() - timedelta(days=JM_RETENTION_DAYS)
     archived = []
@@ -463,7 +495,7 @@ def manual_review():
             finally:
                 if workspace.session is not None:
                     workspace.session.close()
-        rows = build_report(combine_review_jobs(archived, live), now)
+        rows = build_report(combine_review_jobs(archived, live), now, include_merge_metadata=merge_metadata)
     except WorkspaceReportError as error:
         current_app.logger.warning("Manual Review Workspace query failed: %s", error)
         return jsonify(error=str(error)), 502
@@ -474,6 +506,7 @@ def manual_review():
         current_app.logger.warning("Manual Review Workspace query failed: %s", type(error).__name__)
         return jsonify(error="Journey Manager could not return the Manual Review history."), 502
 
+    archive_saved = persist_live_reviews(live)
     try:
         channels = channels_for([row["application_id"] for row in rows if not row["channel"]])
     except Exception as error:
@@ -482,4 +515,4 @@ def manual_review():
 
     for row in rows:
         row["channel"] = row["channel"] or channels.get(row["application_id"], "Unknown")
-    return jsonify(rows=rows, historical=historical)
+    return jsonify(rows=rows, historical=historical, archive_saved=archive_saved)
