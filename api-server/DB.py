@@ -930,13 +930,14 @@ class WorkspaceExtract:
             print("SQL Error: ", e)
     
     def save_to_db(self, all_data, raw_data):
-        from report_modules.workspace_archive import merge_workspace_dump
+        from report_modules.workspace_archive import ensure_archive, merge_workspace_dump
         print("Saving workspace data to DB...")
         sql = SQLConn()
         try:
             sql.connect()
             if not sql.connection:
                 raise RuntimeError("Workspace database connection unavailable")
+            ensure_archive(sql.connection)
             cursor = sql.connection.cursor()
             try:
                 for data in sorted(all_data, key=lambda item: item.get("tracking_code") or ""):
