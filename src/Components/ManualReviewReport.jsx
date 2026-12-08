@@ -85,7 +85,15 @@ export default function ManualReviewReport({ onApplicationSelect } = {}) {
                 else next.delete(day);
                 return next;
             });
-            if (!failure) setBatches(previous => new Map(previous).set(day, batch));
+            if (failure) {
+                console.warn('Manual Review date could not be loaded:', day);
+            } else {
+                if (batch.archive_saved === false) console.warn('Manual Review archive write failed:', day);
+                if (batch.archive_saved == null && batch.rows.some(row => !row.archived)) {
+                    console.warn('Manual Review archive write not confirmed:', day);
+                }
+                setBatches(previous => new Map(previous).set(day, batch));
+            }
         }, controller.signal, 2, validateManualReviewBatch).then(() => {
             if (!controller.signal.aborted) setLoading(false);
         });
@@ -94,8 +102,6 @@ export default function ManualReviewReport({ onApplicationSelect } = {}) {
 
     const rows = useMemo(() => query ? combineManualReviewDays(query.days, batches) : null, [query, batches]);
     const complete = Boolean(query && !loading && !failedDays.size && batches.size === query.days.length);
-    const archiveWarning = [...batches.values()].some(batch => batch.archive_saved === false);
-    const archiveUnconfirmed = [...batches.values()].some(batch => batch.archive_saved == null && batch.rows.some(row => !row.archived));
 
     const filtered = (rows || []).filter(row =>
         (!type || row.application_type === type) && (!channel || row.channel === channel));
@@ -175,20 +181,12 @@ export default function ManualReviewReport({ onApplicationSelect } = {}) {
                 loading={loading} label="Loading applications" />}
             {!loading && failedDays.size > 0 && <div className="manual-review__message" role="alert">
                 Some dates could not be loaded. Results are incomplete.
-                <details><summary>Failed dates</summary>
-                    <ul>{[...failedDays].map(([day, message]) => <li key={day}>{day}: {message}</li>)}</ul>
-                </details>
                 <Button type="button" label="Retry failed dates" icon="pi pi-refresh" onClick={() => {
                     setLoading(true);
                     setQuery(previous => ({ ...previous, pending: [...failedDays.keys()] }));
                 }} />
             </div>}
-            {!loading && archiveWarning && <div className="manual-review__message" role="alert">
-                Some live Workspace records could not be saved to the database. Run the report again to retry.
-            </div>}
-            {!loading && archiveUnconfirmed && <div className="manual-review__message" role="status">
-                Live results loaded. Database saving could not be confirmed; update the backend build.
-            </div>}
+
             {rows && <>
 
                 <section className="manual-review__panel">
