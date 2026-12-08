@@ -7,6 +7,7 @@ import { Column } from 'primereact/column';
 import sessionHeaders from '../Services/sessionHeaders';
 
 import apiBaseUrl from '../Services/apiBaseUrl';
+import ReportLoadProgress from '../Utils/Components/ReportLoadProgress';
 import { loggerDays, fetchDayBatches } from '../Utils/transactionLoggerDays';
 import { combineManualReviewDays, validateManualReviewBatch } from '../Utils/manualReviewDays';
 
@@ -170,7 +171,8 @@ export default function ManualReviewReport({ onApplicationSelect } = {}) {
             </header>
 
             {error && <div className="manual-review__message" role="alert">{error}</div>}
-            {loading && <div className="manual-review__message" role="status">Loading applications...</div>}
+            {query && <ReportLoadProgress loaded={batches.size} total={query.days.length}
+                loading={loading} label="Loading applications" />}
             {!loading && failedDays.size > 0 && <div className="manual-review__message" role="alert">
                 Some dates could not be loaded. Results are incomplete.
                 <details><summary>Failed dates</summary>
