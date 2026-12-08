@@ -67,6 +67,8 @@ class FluentAPIBase:
                 ))
             if is_detail_query and not isinstance(value, dict):
                 return False
+            if url.endswith("/txnquery/firstValue") and not isinstance(value.get("propertyMap", {}), dict):
+                return False
             return value is not None and not (isinstance(value, dict) and
                 (value.get("error") or value.get("status") == "error"))
 
