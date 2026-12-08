@@ -1,12 +1,14 @@
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 import sys
 import unittest
+import tempfile
+from flask import Flask, jsonify
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api-server"))
-from report_modules.manual_review import archived_review_jobs, build_report, combine_review_jobs, job_rows, persist_live_reviews
+from report_modules.manual_review import archived_review_jobs, build_report, combine_review_jobs, job_rows, persist_live_reviews, cached_review_day
 
 
 class ManualReviewReportTests(unittest.TestCase):
@@ -220,3 +222,46 @@ class ManualReviewReportTests(unittest.TestCase):
         self.assertEqual(daily.pop("_latest_review_started"), "2026-11-30T23:00:00+00:00")
         self.assertEqual(daily.pop("_review_notes"), [{"started": "2026-11-30T23:00:00+00:00", "notes": []}])
         self.assertEqual(row, daily)
+
+
+    def test_daily_cache_reuses_success_and_separates_dates(self):
+        from cache_manager import clear_all_cache
+        app = Flask(__name__)
+        day = date(2026, 12, 1)
+        payload = {"rows": [{"application_id": "C-A1", "notes": ["note"],
+                             "_latest_review_started": None, "_review_notes": []}],
+                   "historical": False, "archive_saved": True}
+        with tempfile.TemporaryDirectory() as directory, app.app_context(), \
+                patch("cache_manager.CACHE_DIR", directory), \
+                patch("report_modules.manual_review.load_review_report",
+                      side_effect=lambda *_: jsonify(payload)) as load:
+            first = cached_review_day(day, True).get_json()
+            self.assertEqual(first, payload)
+            legacy = cached_review_day(day, False).get_json()
+            self.assertNotIn("_review_notes", legacy["rows"][0])
+            self.assertEqual(legacy["rows"][0]["notes"], ["note"])
+            self.assertEqual(load.call_count, 1)
+            self.assertEqual(len(list(Path(directory).glob("*.cache"))), 1)
+            cached_review_day(day + timedelta(days=1), True)
+            self.assertEqual(load.call_count, 2)
+            clear_all_cache()
+            cached_review_day(day, True)
+            self.assertEqual(load.call_count, 3)
+
+    def test_daily_cache_does_not_store_errors_or_failed_archive_writes(self):
+        app = Flask(__name__)
+        day = date(2026, 12, 1)
+        with tempfile.TemporaryDirectory() as directory, app.app_context(), \
+                patch("cache_manager.CACHE_DIR", directory), \
+                patch("report_modules.manual_review.load_review_report") as load:
+            load.side_effect = [
+                (jsonify(error="failed"), 502),
+                jsonify(rows=[], archive_saved=False),
+                jsonify(rows=[], archive_saved=True),
+            ]
+            self.assertEqual(cached_review_day(day, True)[1], 502)
+            self.assertFalse(cached_review_day(day, True).get_json()["archive_saved"])
+            self.assertEqual(list(Path(directory).glob("*.cache")), [])
+            self.assertTrue(cached_review_day(day, True).get_json()["archive_saved"])
+            self.assertTrue(cached_review_day(day, True).get_json()["archive_saved"])
+            self.assertEqual(load.call_count, 3)
