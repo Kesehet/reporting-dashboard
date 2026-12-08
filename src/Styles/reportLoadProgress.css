@@ -1,0 +1,32 @@
+.report-load-progress {
+    padding: .75rem 0;
+    width: 100%;
+    color: #003975;
+}
+.report-load-progress__heading {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: .75rem;
+    margin-bottom: .35rem;
+    font-size: .875rem;
+}
+.report-load-progress__heading strong {
+    font-variant-numeric: tabular-nums;
+}
+.report-load-progress__track {
+    width: 100%;
+    height: .65rem;
+    background: #e2eaf4;
+    border-radius: 999px;
+    overflow: hidden;
+}
+.report-load-progress__fill {
+    height: 100%;
+    background: #003975;
+    border-radius: inherit;
+    transition: width .25s ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+    .report-load-progress__fill { transition: none; }
+}
