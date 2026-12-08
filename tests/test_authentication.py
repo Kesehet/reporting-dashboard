@@ -37,13 +37,14 @@ class AuthenticationTests(unittest.TestCase):
         self.client = app.test_client()
         self.static_key = 'synthetic-key'
 
-    def test_ldap_dev_report_group_gets_report_user_filtering(self):
-        dev_group = 'SSO_DIS_ITBSReport_DEV_User'
-        self.assertIn(dev_group, all_groups)
-        self.assertEqual(
-            get_role({'memberOf': ['CN=' + dev_group + ',OU=Security,DC=example,DC=com']}),
-            dev_group,
-        )
+    def test_ldap_dev_and_prd_report_groups_get_report_user_filtering(self):
+        for group in ('SSO_DIS_ITBSReport_DEV_User', 'SSO_DIS_ITBSReport_PRD_User'):
+            with self.subTest(group=group):
+                self.assertIn(group, all_groups)
+                self.assertEqual(
+                    get_role({'memberOf': ['CN=' + group + ',OU=Security,DC=example,DC=com']}),
+                    group,
+                )
         rows = '[{"eCAID": 123, "tId": 456, "account": "example"}]'
         for role in all_groups:
             with self.subTest(role=role):
