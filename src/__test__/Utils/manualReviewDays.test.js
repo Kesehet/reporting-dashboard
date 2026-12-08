@@ -52,3 +52,46 @@ test('malformed report is rejected, and a database warning is preserved', () => 
     expect(() => validateManualReviewBatch({error: 'Unavailable'})).toThrow();
     expect(validateManualReviewBatch({rows: [], archive_saved: false}).archive_saved).toBe(false);
 });
+
+
+test('older backend HTTP 200 rows load progressively without daily merge metadata', async () => {
+    const legacy = {
+        application_id: 'C-A', application_type: 'Consumer', channel: 'Online',
+        outcome: 'Approved', reviewer: 'reviewer', notes: ['Reviewed'],
+        duration_seconds: 60, in_review: false, completed: true, archived: false
+    };
+    const pending = new Map();
+    const batches = new Map();
+    const failures = [];
+    const fetchDay = day => new Promise(resolve => pending.set(day, resolve));
+    const done = fetchDayBatches(days, fetchDay, (day, result, error) => {
+        if (error) failures.push(day);
+        else batches.set(day, result);
+    }, undefined, 2, validateManualReviewBatch);
+    pending.get(days[0]).resolve({rows: [legacy], historical: false});
+    await Promise.resolve();
+    expect(combineManualReviewDays(days, batches)).toEqual([expect.objectContaining(legacy)]);
+    expect(batches.size).toBe(1);
+    pending.get(days[1]).resolve({rows: [], historical: false});
+    pending.get(days[2]).resolve({rows: [], historical: false});
+    await done;
+    expect(failures).toEqual([]);
+    expect(batches.size).toBe(3);
+});
+
+test('legacy duplicate applications merge notes and durations without double counting rows', () => {
+    const old = {application_id: 'C-A', notes: ['old'], duration_seconds: 30, in_review: false, completed: false};
+    const recent = {...old, notes: ['new'], duration_seconds: 60, completed: true};
+    const batches = new Map([
+        [days[0], validateManualReviewBatch({rows: [recent]})],
+        [days[2], validateManualReviewBatch({rows: [old]})],
+    ]);
+    expect(combineManualReviewDays(days, batches)).toEqual([
+        expect.objectContaining({application_id: 'C-A', notes: ['old', 'new'], duration_seconds: 90, completed: true})
+    ]);
+});
+
+test('invalid rows and malformed supplied metadata remain errors', () => {
+    expect(() => validateManualReviewBatch({rows: [{application_id: 'C-A'}]})).toThrow();
+    expect(() => validateManualReviewBatch({rows: [{application_id: 'C-A', notes: [], _review_notes: [{}]}]})).toThrow();
+});
