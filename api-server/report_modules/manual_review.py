@@ -377,13 +377,11 @@ def archived_review_jobs(connection, start, end):
 
 def load_archived_reviews(start, end):
     from DB import SQLConn
-    from report_modules.workspace_archive import ensure_archive
     sql = SQLConn()
     try:
         sql.connect()
         if not sql.connection:
             raise RuntimeError("Reporting database connection unavailable.")
-        ensure_archive(sql.connection)
         return archived_review_jobs(sql.connection, start, end)
     finally:
         sql.disconnect()
@@ -508,7 +506,8 @@ def cached_review_day(day, merge_metadata):
     def cached_payload():
         payload = get_cached_item(*key)
         if (isinstance(payload, dict) and payload.get("archive_saved") is True
-                and isinstance(payload.get("rows"), list)):
+                and isinstance(payload.get("rows"), list) and not payload.get("incomplete")
+                and not payload.get("channel_lookup_failed")):
             return payload
         return None
 
@@ -532,7 +531,7 @@ def cached_review_day(day, merge_metadata):
         payload = response.get_json()
         # Never cache failures, partial days or unconfirmed archive writes.
         # A valid empty day is cacheable too.
-        if payload.get("archive_saved") is True:
+        if payload.get("archive_saved") is True and not payload.get("incomplete") and not payload.get("channel_lookup_failed"):
             set_cached_item(payload, *key)
         return review_day_response(payload, merge_metadata)
     finally:
@@ -588,5 +587,6 @@ def load_review_report(start, end_exclusive, merge_metadata):
     for row in rows:
         row["channel"] = row["channel"] or channels.get(row["application_id"], "Unknown")
     return jsonify(rows=rows, historical=historical,
-                   archive_saved=archive_saved and not archive_read_failed and not channels_failed,
-                   **({"incomplete": True} if archive_read_failed else {}))
+                   archive_saved=archive_saved,
+                   **({"incomplete": True} if archive_read_failed else {}),
+                   **({"channel_lookup_failed": True} if channels_failed else {}))
