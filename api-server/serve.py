@@ -688,6 +688,10 @@ if __name__ == "__main__":
         )
         sys.exit(0)
 
+    # Every real API startup begins with a fresh chart/Manual Review cache.
+    # Leave the persistent jm_cache and SQL archive untouched.
+    clear_all_cache()
+
     # Each run of serve.py refreshes the one local OPPIQ CSV snapshot.
     # A database/export failure must not prevent the API from starting.
     try:
@@ -727,9 +731,6 @@ if __name__ == "__main__":
     
     # REACT_APP_DEBUG configures the frontend; never let it enable an exposed
     # Flask development debugger in the production API.
-    if os.environ.get("RESET_CHART_CACHE_ON_START", "").lower() == "true":
-        clear_all_cache()
-
     if os.environ.get("REPORTING_DASHBOARD_ENV", "").lower() == "development":
         print("Running local development API without interactive debugger")
         app.run(host="127.0.0.1", port=5000, debug=False, use_reloader=False)
