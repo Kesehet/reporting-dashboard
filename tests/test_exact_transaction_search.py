@@ -2,6 +2,7 @@ from pathlib import Path
 import sys
 import os
 import tempfile
+import requests
 import unittest
 from unittest.mock import Mock, patch
 
@@ -20,7 +21,7 @@ class ExactTransactionSearchTests(unittest.TestCase):
         intervals.assert_not_called()
         client.make_request.assert_called_once_with(
             "/txnquery/listValues", data={"withFormXml": "false", "setTrackingCode": "C-OLD", "setFetchLimit": "1"},
-            retries=1, delay=2, use_cache=False)
+            retries=3, delay=2, use_cache=False)
 
     def test_exact_details_use_live_requests(self):
         client = Mock()
@@ -84,11 +85,59 @@ class ExactTransactionSearchTests(unittest.TestCase):
             try:
                 os.chdir(directory)
                 payload = {"setStartDate": "2026-11-01T00:00:00 MDT"}
-                self.assertEqual(client.make_request("/txnquery/listValues", payload), {"error": "unavailable"})
-                self.assertEqual(client.make_request("/txnquery/listValues", payload), [{"id": 1}])
+                with patch("report_modules.search_txn.time.sleep") as sleep:
+                    self.assertEqual(client.make_request("/txnquery/listValues", payload), [{"id": 1}])
+                    sleep.assert_called_once_with(2)
                 self.assertEqual(client.make_request("/txnquery/listValues", payload), [{"id": 1}])
                 self.assertEqual(client.session.post.call_count, 2)
                 self.assertEqual(len(list(Path("jm_cache").glob("*.json"))), 1)
                 self.assertEqual(len(list(Path("jm_cache").glob(".jm-cache-*"))), 0)
             finally:
                 os.chdir(original)
+
+    def test_invalid_lists_are_retried_but_never_cached_as_empty(self):
+        client = FluentAPIBase("https://example.test/fluentapi", username="test", password="test")
+        client.session = Mock()
+        client.session.post.side_effect = [
+            Mock(text='null'), Mock(text='[{"trackingCode":"C-INVALID"}]'), Mock(text='[]')
+        ]
+        original = os.getcwd()
+        with tempfile.TemporaryDirectory() as directory:
+            try:
+                os.chdir(directory)
+                with patch("report_modules.search_txn.time.sleep") as sleep:
+                    self.assertEqual(client.make_request("/txnquery/listValues", {}), [])
+                    self.assertEqual([call.args[0] for call in sleep.call_args_list], [2, 4])
+                self.assertEqual(client.session.post.call_count, 3)
+                self.assertEqual(client.make_request("/txnquery/listValues", {}), [])
+                self.assertEqual(client.session.post.call_count, 3)
+            finally:
+                os.chdir(original)
+
+    def test_exhausted_invalid_responses_are_not_cached(self):
+        client = FluentAPIBase("https://example.test/fluentapi", username="test", password="test")
+        client.session = Mock()
+        client.session.post.return_value = Mock(text='{"error":"unavailable"}')
+        original = os.getcwd()
+        with tempfile.TemporaryDirectory() as directory:
+            try:
+                os.chdir(directory)
+                with patch("report_modules.search_txn.time.sleep"):
+                    result = client.make_request("/txnquery/listValues", {})
+                self.assertIn("error", result)
+                self.assertEqual(client.session.post.call_count, 3)
+                self.assertEqual(list(Path("jm_cache").glob("*.json")), [])
+            finally:
+                os.chdir(original)
+
+    def test_permanent_auth_failure_is_not_retried(self):
+        client = FluentAPIBase("https://example.test/fluentapi", username="test", password="test")
+        client.session = Mock()
+        response = requests.Response()
+        response.status_code = 401
+        client.session.post.return_value = response
+        with patch("report_modules.search_txn.time.sleep") as sleep:
+            result = client.make_request("/txnquery/listValues", {}, use_cache=False)
+        self.assertEqual(result["http_status"], 401)
+        self.assertEqual(client.session.post.call_count, 1)
+        sleep.assert_not_called()
