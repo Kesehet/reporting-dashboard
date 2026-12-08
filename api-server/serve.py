@@ -264,7 +264,8 @@ def charts(name):
 
         # Cache the converted representation, then use the same content type
         # for fresh responses, cache hits, and concurrent waiters.
-        set_cached_item(resp, name, start_date, end_date, params)
+        if not (name == 'Transaction Logger' and isinstance(resp, dict) and resp.get('incomplete')):
+            set_cached_item(resp, name, start_date, end_date, params)
 
         return _chart_http_response(resp, csv_requested)
 
