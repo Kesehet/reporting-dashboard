@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api-server"))
-from report_modules.manual_review import archived_review_jobs, build_report, combine_review_jobs, job_rows, persist_live_reviews, cached_review_day
+from report_modules.manual_review import archived_review_jobs, build_report, combine_review_jobs, job_rows, persist_live_reviews, cached_review_day, load_review_report
 
 
 class ManualReviewReportTests(unittest.TestCase):
@@ -200,9 +200,10 @@ class ManualReviewReportTests(unittest.TestCase):
 
     def test_live_results_are_saved_to_existing_workspace_archive(self):
         jobs = [{"jobRefNumber": "C-A1"}, {"jobRefNumber": "B-B1"}]
-        with patch("DB.SQLConn") as sql_factory, patch("report_modules.workspace_archive.save_snapshot") as save:
+        with patch("DB.SQLConn") as sql_factory, patch("report_modules.workspace_archive.ensure_archive") as ensure, patch("report_modules.workspace_archive.save_snapshot") as save:
             sql = sql_factory.return_value
             self.assertTrue(persist_live_reviews(jobs))
+            ensure.assert_called_once_with(sql.connection)
             self.assertEqual(save.call_count, 2)
             save.assert_any_call(sql.connection, "C-A1", jobs[0])
             save.assert_any_call(sql.connection, "B-B1", jobs[1])
@@ -265,3 +266,22 @@ class ManualReviewReportTests(unittest.TestCase):
             self.assertTrue(cached_review_day(day, True).get_json()["archive_saved"])
             self.assertTrue(cached_review_day(day, True).get_json()["archive_saved"])
             self.assertEqual(load.call_count, 3)
+
+
+    def test_live_rows_return_even_when_archive_and_channel_writes_fail(self):
+        app = Flask(__name__)
+        day = datetime.now(timezone.utc).date()
+        job = {"jobRefNumber": "C-A1", "steps": [{
+            "name": "Manual Review", "status": "In Progress",
+            "timeCreated": day.isoformat() + "T00:00:00Z"
+        }]}
+        with app.app_context(), patch("DB.WorkspaceExtract"), \
+                patch("report_modules.manual_review.job_rows", return_value=[job]), \
+                patch("report_modules.manual_review.persist_live_reviews", return_value=False), \
+                patch("report_modules.manual_review.channels_for", side_effect=RuntimeError("SQL unavailable")):
+            result = load_review_report(day, day + timedelta(days=1), True).get_json()
+        self.assertEqual(result["rows"][0]["application_id"], "C-A1")
+        self.assertEqual(result["rows"][0]["channel"], "Unknown")
+        self.assertFalse(result["archive_saved"])
+        self.assertTrue(result["channel_lookup_failed"])
+        self.assertNotIn("incomplete", result)
