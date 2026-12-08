@@ -7,6 +7,10 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import re
+import logging
+
+logger = logging.getLogger(__name__)
 
 from jm_endpoints import JM_RETENTION_DAYS
 from metrics import update_metrics
@@ -22,6 +26,33 @@ ARCHIVE_KEY = "_reportingTimelineArchive"
 JOB_FIELDS = list(dict.fromkeys(JOB_ATTRIBUTES + ["timeCreated", "timeFinished", "properties", "txns.properties"]))
 TXN_FIELDS = list(dict.fromkeys(TXN_ATTRIBUTES + ["properties"]))
 PAGE_SIZE = 100
+
+
+def sql_error_diagnostic(error):
+    """Preserve SQLSTATE and native error numbers without exposing row values."""
+    args = getattr(error, "args", ())
+    state = str(args[0]) if args else ""
+    state = state if re.fullmatch(r"[A-Z0-9]{5}", state) else "unknown"
+    message = str(error).lower()
+    # SQL Server ODBC diagnostics end with native code in parentheses.
+    native = sorted(set(re.findall(r"\((-?\d{1,10})\)(?=\s*(?:\(sql|;|\]|$))", message)))
+    categories = (
+        ("invalid column name", "invalid column"),
+        ("invalid object name", "invalid table"),
+        ("permission was denied", "permission denied"),
+        ("permission denied", "permission denied"),
+        ("string or binary data would be truncated", "column truncation"),
+        ("cannot insert the value null", "required column missing"),
+        ("invalid parameter", "invalid parameter"),
+        ("parameter marker", "parameter binding"),
+        ("conversion failed", "type conversion"),
+        ("arithmetic overflow", "numeric overflow"),
+        ("deadlock", "deadlock"),
+        ("duplicate key", "duplicate key"),
+        ("login failed", "login failed"),
+    )
+    category = next((label for fragment, label in categories if fragment in message), "unclassified")
+    return f"{type(error).__name__}; SQLSTATE={state}; native={','.join(native) or 'unknown'}; category={category}"
 
 
 def ensure_archive(connection):
@@ -127,6 +158,7 @@ def save_snapshot(connection, ref, job, *, captured_at=None):
     # transaction whenever possible; job-only records use the reference.
     anchor = ref if ref in txns or not txns else min(txns)
     codes = sorted(set(txns) | {anchor})
+    phase = 'read and lock'
     cursor = connection.cursor()
     try:
         locked = {}
@@ -157,18 +189,22 @@ def save_snapshot(connection, ref, job, *, captured_at=None):
                 columns = ("currentQueue", "assignedTo", "formName", "timeCreated")
                 updates = ",".join(f"{col}=COALESCE({col},?)" if captured_at
                                    else f"{col}=COALESCE(?,{col})" for col in columns)
+                phase = 'update WorkspaceExtract'
                 cursor.execute(f"""
                     UPDATE {TABLE} SET {updates},jobRefNumber=?,dump=?
                     WHERE trackingCode=?
                 """, fields + (code,))
             else:
+                phase = 'insert WorkspaceExtract'
                 cursor.execute(f"""
                     INSERT INTO {TABLE} (currentQueue,assignedTo,formName,timeCreated,jobRefNumber,dump,trackingCode)
                     VALUES (?,?,?,?,?,?,?)
                 """, fields + (code,))
+        phase = 'commit'
         connection.commit()
         return True
-    except Exception:
+    except Exception as error:
+        logger.error('Workspace snapshot failed during %s: %s', phase, sql_error_diagnostic(error))
         connection.rollback()
         raise
     finally:
