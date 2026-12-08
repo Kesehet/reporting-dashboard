@@ -662,6 +662,11 @@ def show_cache():
 
  
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--reconcile-manual-review"]:
+        from report_modules.manual_review_reconcile import main as reconcile_manual_review
+        with app.app_context():
+            sys.exit(reconcile_manual_review(sys.argv[2:]))
+
     if sys.argv[1:] == ["--verify-packaging"]:
         # No network or database calls: verify that the frozen EXE can load its
         # required libraries, application modules, and the OPPIQ report module.
@@ -670,7 +675,7 @@ if __name__ == "__main__":
 
         required_modules = (
             "DB", "authentication", "charts", "csvLoader", "decrypt_tools",
-            "helper.crypto_rotation", "report_modules.oppiq", "usage_analytics", "sqlite3",
+            "helper.crypto_rotation", "report_modules.oppiq", "report_modules.manual_review_reconcile", "usage_analytics", "sqlite3",
             "flask", "flask_cors", "waitress", "pyodbc",
             "pandas", "openpyxl", "Crypto", "cryptography", "jwt", "ldap3", "typing_extensions",
         )
