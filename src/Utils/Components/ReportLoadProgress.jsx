@@ -9,7 +9,8 @@ export function reportLoadPercent(loaded, total) {
 export default function ReportLoadProgress({ loaded, total, loading, label = 'Loading report' }) {
     if (!total) return null;
     const percent = reportLoadPercent(loaded, total);
-    const status = loading ? label : percent === 100 ? 'Loading complete' : 'Loading incomplete';
+    if (percent === 100 && !loading) return null;
+    const status = loading ? label : 'Loading incomplete';
     return (
         <div className="report-load-progress">
             <div className="report-load-progress__heading" role="status">

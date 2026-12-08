@@ -11,15 +11,17 @@ test('progress is based on successful daily batches, including zero and completi
     expect(reportLoadPercent(0, 0)).toBe(0);
 });
 
-test('partial failures retain actual progress and successful retries reach 100%', () => {
+test('partial failures retain actual progress and completed retries remove the bar', () => {
     const { rerender } = render(<ReportLoadProgress loaded={3} total={7} loading={true} />);
     expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('42');
     rerender(<ReportLoadProgress loaded={6} total={7} loading={false} />);
     expect(screen.getByText('Loading incomplete')).toBeTruthy();
     expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('85');
     rerender(<ReportLoadProgress loaded={7} total={7} loading={false} />);
-    expect(screen.getByText('Loading complete')).toBeTruthy();
-    expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('100');
+    expect(screen.queryByRole('progressbar')).toBeNull();
+    expect(screen.queryByRole('status')).toBeNull();
+    rerender(<ReportLoadProgress loaded={0} total={7} loading={true} />);
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('0');
 });
 
 test('CSV escapes commas, quotes, newlines, JSON and spreadsheet formulas', () => {
