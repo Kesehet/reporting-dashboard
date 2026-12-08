@@ -264,7 +264,8 @@ def charts(name):
 
         # Cache the converted representation, then use the same content type
         # for fresh responses, cache hits, and concurrent waiters.
-        set_cached_item(resp, name, start_date, end_date, params)
+        if not (name == 'Transaction Logger' and isinstance(resp, dict) and resp.get('incomplete')):
+            set_cached_item(resp, name, start_date, end_date, params)
 
         return _chart_http_response(resp, csv_requested)
 
@@ -696,6 +697,18 @@ if __name__ == "__main__":
     # Every real API startup begins with a fresh chart/Manual Review cache.
     # Leave the persistent jm_cache and SQL archive untouched.
     clear_all_cache()
+
+    # Repair the existing archive schema without preventing the API from starting.
+    from report_modules.workspace_archive import ensure_archive, sql_error_diagnostic
+    archive_sql = SQLConn()
+    try:
+        archive_sql.connect()
+        if archive_sql.connection is not None:
+            ensure_archive(archive_sql.connection)
+    except Exception as exc:
+        app.logger.error("Workspace archive startup check failed: %s", sql_error_diagnostic(exc))
+    finally:
+        archive_sql.disconnect()
 
     # Each run of serve.py refreshes the one local OPPIQ CSV snapshot.
     # A database/export failure must not prevent the API from starting.

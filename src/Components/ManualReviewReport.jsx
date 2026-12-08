@@ -81,7 +81,7 @@ export default function ManualReviewReport({ onApplicationSelect } = {}) {
         fetchDayBatches(query.pending, fetchDay, (day, batch, failure) => {
             setFailedDays(previous => {
                 const next = new Map(previous);
-                if (failure) next.set(day, failure.message);
+                if (failure || batch.incomplete) next.set(day, failure?.message || 'Incomplete date');
                 else next.delete(day);
                 return next;
             });
@@ -177,10 +177,10 @@ export default function ManualReviewReport({ onApplicationSelect } = {}) {
             </header>
 
             {error && <div className="manual-review__message" role="alert">{error}</div>}
-            {query && <ReportLoadProgress loaded={batches.size} total={query.days.length}
+            {query && <ReportLoadProgress loaded={[...batches.values()].filter(batch => !batch.incomplete).length} total={query.days.length}
                 loading={loading} label="Loading applications" />}
             {!loading && failedDays.size > 0 && <div className="manual-review__message" role="alert">
-                Some dates could not be loaded. Results are incomplete.
+                Some dates could not be fully loaded. Available applications are shown.
                 <Button type="button" label="Retry failed dates" icon="pi pi-refresh" onClick={() => {
                     setLoading(true);
                     setQuery(previous => ({ ...previous, pending: [...failedDays.keys()] }));

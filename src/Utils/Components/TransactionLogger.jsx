@@ -28,14 +28,14 @@ const DailyTransactionResults = ({ startDate, endDate, formCode }) => {
         setResult(previous => ({ ...previous, loading: true }));
         fetchLoggerDays(requestedDays, day => new ChartDataService('Transaction Logger', {
             start_date: day, end_date: day, form_code: formCode,
-            include_transaction_ids: 'true', showComma: 'false',
+            include_transaction_ids: 'true', allow_partial: 'true', showComma: 'false',
         }).getChart({ throwOnError: true, signal: controller.signal }), (day, batch, error) => {
             setResult(previous => {
                 const batches = new Map(previous.batches);
                 const failures = new Set(previous.failures);
-                if (error) failures.add(day);
-                else {
-                    failures.delete(day);
+                if (error || batch.incomplete) failures.add(day);
+                else failures.delete(day);
+                if (batch && (!batch.incomplete || batch.rows.length || !batches.has(day))) {
                     batches.set(day, batch);
                 }
                 return { ...previous, batches, failures };
@@ -51,10 +51,11 @@ const DailyTransactionResults = ({ startDate, endDate, formCode }) => {
     if (!days) return <p role="alert">Invalid date range.</p>;
 
     return <>
-        <ReportLoadProgress loaded={result.batches.size} total={days.length}
+        <ReportLoadProgress loaded={[...result.batches.values()].filter(batch => !batch.incomplete).length} total={days.length}
             loading={result.loading} label="Loading transactions" />
         {!result.loading && result.failures.size > 0 && <div role="alert">
-            Some dates could not be loaded. Results are incomplete.
+            Some dates could not be fully loaded. Available transactions are shown.
+            <span> Dates to retry: {[...result.failures].sort().join(', ')}. </span>
             <Button type="button" label="Retry failed dates" icon="pi pi-refresh"
                 onClick={() => {
                     setResult(previous => ({ ...previous, loading: true }));

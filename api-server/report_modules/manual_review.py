@@ -400,13 +400,14 @@ def persist_live_reviews(jobs):
     if not jobs:
         return True
     from DB import SQLConn
-    from report_modules.workspace_archive import save_snapshot
+    from report_modules.workspace_archive import ensure_archive, save_snapshot
     sql = SQLConn()
     success = True
     try:
         sql.connect()
         if not sql.connection:
             raise RuntimeError("Reporting database connection unavailable.")
+        ensure_archive(sql.connection)
         for job in jobs:
             try:
                 save_snapshot(sql.connection, job["jobRefNumber"], job)
@@ -505,7 +506,8 @@ def cached_review_day(day, merge_metadata):
     def cached_payload():
         payload = get_cached_item(*key)
         if (isinstance(payload, dict) and payload.get("archive_saved") is True
-                and isinstance(payload.get("rows"), list)):
+                and isinstance(payload.get("rows"), list) and not payload.get("incomplete")
+                and not payload.get("channel_lookup_failed")):
             return payload
         return None
 
@@ -529,7 +531,7 @@ def cached_review_day(day, merge_metadata):
         payload = response.get_json()
         # Never cache failures, partial days or unconfirmed archive writes.
         # A valid empty day is cacheable too.
-        if payload.get("archive_saved") is True:
+        if payload.get("archive_saved") is True and not payload.get("incomplete") and not payload.get("channel_lookup_failed"):
             set_cached_item(payload, *key)
         return review_day_response(payload, merge_metadata)
     finally:
@@ -544,12 +546,15 @@ def load_review_report(start, end_exclusive, merge_metadata):
     archived = []
     live = []
     historical = start <= cutoff
+    archive_read_failed = False
     if historical:
         try:
             archived = load_archived_reviews(start, min(end_exclusive, cutoff + timedelta(days=1)))
         except Exception as error:
             current_app.logger.error("Manual Review archive lookup failed: %s", type(error).__name__)
-            return jsonify(error="Archived Manual Review history could not be loaded."), 503
+            if end_exclusive <= cutoff:
+                return jsonify(error="Archived Manual Review history could not be loaded."), 503
+            archive_read_failed = True
 
     try:
         if end_exclusive > cutoff:
@@ -571,12 +576,17 @@ def load_review_report(start, end_exclusive, merge_metadata):
         return jsonify(error="Journey Manager could not return the Manual Review history."), 502
 
     archive_saved = persist_live_reviews(live)
+    channels_failed = False
     try:
         channels = channels_for([row["application_id"] for row in rows if not row["channel"]])
     except Exception as error:
         current_app.logger.error("Manual Review channel lookup failed: %s", type(error).__name__)
-        return jsonify(error="The application channel lookup failed."), 503
+        channels = {}
+        channels_failed = True
 
     for row in rows:
         row["channel"] = row["channel"] or channels.get(row["application_id"], "Unknown")
-    return jsonify(rows=rows, historical=historical, archive_saved=archive_saved)
+    return jsonify(rows=rows, historical=historical,
+                   archive_saved=archive_saved,
+                   **({"incomplete": True} if archive_read_failed else {}),
+                   **({"channel_lookup_failed": True} if channels_failed else {}))

@@ -46,7 +46,7 @@ def get_cached_item(*args):
                 cached_data, timestamp = pickle.load(f)
             if not is_cache_expired(timestamp):
                 if not (isinstance(cached_data, dict) and
-                        (cached_data.get("error") or cached_data.get("status") == "error")):
+                        (cached_data.get("error") or cached_data.get("incomplete") or cached_data.get("status") == "error")):
                     return cached_data
             # Keep the previous file until a successful replacement.
         except (OSError, EOFError, ValueError, TypeError, pickle.PickleError):
@@ -63,7 +63,7 @@ def set_cached_item(data, *args):
     cache_file = get_cache_file_path(cache_key)
 
     if data is None or (isinstance(data, dict) and
-                        (data.get("error") or data.get("status") == "error")):
+                        (data.get("error") or data.get("incomplete") or data.get("status") == "error")):
         return
     # Replace the previous cache atomically; a failed write leaves it intact.
     temp_path = None

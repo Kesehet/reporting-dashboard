@@ -72,8 +72,11 @@ class WorkspaceArchiveTests(unittest.TestCase):
 
     def test_existing_table_validation_does_not_create_tables(self):
         connection = Mock()
+        connection.cursor.return_value.fetchone.return_value = (-1,)
         ensure_archive(connection)
         self.assertIn("SELECT TOP 0", connection.cursor.return_value.execute.call_args.args[0])
+        self.assertNotIn("ALTER TABLE", str(connection.cursor.return_value.execute.call_args_list))
+        connection.commit.assert_not_called()
 
     def test_previous_archive_absent_is_safe(self):
         connection = Mock()
@@ -98,3 +101,26 @@ class WorkspaceArchiveTests(unittest.TestCase):
         result = supplement_exact_search({"headers": ["-"], "rows": [["No txns found"]]}, ["C-OLD"])
         self.assertEqual(result["rows"][0][result["headers"].index("tracking_code")], "C-OLD")
         self.assertEqual(result["rows"][0][result["headers"].index("Source")], "Archived SQL")
+
+
+    def test_missing_dump_is_added_without_recreating_table(self):
+        connection = Mock()
+        cursor = connection.cursor.return_value
+        cursor.fetchone.return_value = (None,)
+        ensure_archive(connection)
+        statements = [call.args[0] for call in cursor.execute.call_args_list]
+        self.assertIn("COL_LENGTH", statements[0])
+        self.assertIn("ADD [dump] NVARCHAR(MAX) NULL", statements[1])
+        self.assertIn("SELECT TOP 0", statements[2])
+        self.assertNotIn("CREATE TABLE", str(statements))
+        connection.commit.assert_called_once()
+
+    def test_schema_permission_failure_rolls_back(self):
+        connection = Mock()
+        cursor = connection.cursor.return_value
+        cursor.fetchone.return_value = (None,)
+        cursor.execute.side_effect = [None, RuntimeError("permission denied")]
+        with self.assertRaises(RuntimeError):
+            ensure_archive(connection)
+        connection.rollback.assert_called_once()
+        cursor.close.assert_called_once()
