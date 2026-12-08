@@ -2,6 +2,7 @@
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 import re
+from threading import Lock
 
 from flask import Blueprint, current_app, jsonify, request
 from requests import RequestException, Timeout
@@ -21,6 +22,9 @@ OUTCOMES = {
 JOB_PAGE_SIZE = 20
 DETAIL_BATCH_SIZE = 10
 QUERY_TIMEOUT_SECONDS = 60
+# Bound concurrent cache misses without retaining an unbounded date-lock map.
+_DAILY_CACHE_LOCKS = tuple(Lock() for _ in range(64))
+_DAILY_CACHE_WAIT_SECONDS = 120
 
 
 class WorkspaceReportError(Exception):
@@ -391,7 +395,7 @@ def combine_review_jobs(archived, live):
 
 
 def persist_live_reviews(jobs):
-    """Use the existing WorkspaceExtract archive; do not cache report responses."""
+    """Persist fresh Workspace data before it is eligible for the daily cache."""
     if not jobs:
         return True
     from DB import SQLConn
@@ -472,9 +476,66 @@ def manual_review():
     except (ValueError, OverflowError):
         return jsonify(error="Select an application creation date range of 1 to 31 days."), 400
 
+    merge_metadata = request.args.get("daily_batch") == "true"
+    if start == end:
+        return cached_review_day(start, merge_metadata)
+    return load_review_report(start, end_exclusive, merge_metadata)
+
+
+def review_day_response(payload, merge_metadata):
+    if merge_metadata:
+        return jsonify(payload)
+    # Keep the original API contract for callers that do not request merge metadata.
+    return jsonify({**payload, "rows": [
+        {key: value for key, value in row.items()
+         if key not in ("_latest_review_started", "_review_notes")}
+        for row in payload["rows"]
+    ]})
+
+
+def cached_review_day(day, merge_metadata):
+    """Reuse complete day responses in the standard, restart-cleared chart cache."""
+    from cache_manager import get_cached_item, set_cached_item
+
+    key = ("Manual Review daily v1", day.isoformat())
+
+    def cached_payload():
+        payload = get_cached_item(*key)
+        if (isinstance(payload, dict) and payload.get("archive_saved") is True
+                and isinstance(payload.get("rows"), list)):
+            return payload
+        return None
+
+    payload = cached_payload()
+    if payload is not None:
+        return review_day_response(payload, merge_metadata)
+
+    # A cache miss for this day has at most one active loader per process.
+    # Do not supersede a slow Workspace request and start a duplicate scan.
+    lock = _DAILY_CACHE_LOCKS[hash(key) % len(_DAILY_CACHE_LOCKS)]
+    if not lock.acquire(timeout=_DAILY_CACHE_WAIT_SECONDS):
+        return jsonify(error="Manual Review is still loading. Please retry."), 503
+    try:
+        payload = cached_payload()
+        if payload is not None:
+            return review_day_response(payload, merge_metadata)
+
+        response = load_review_report(day, day + timedelta(days=1), True)
+        if isinstance(response, tuple) or response.status_code != 200:
+            return response
+        payload = response.get_json()
+        # Never cache failures, partial days or unconfirmed archive writes.
+        # A valid empty day is cacheable too.
+        if payload.get("archive_saved") is True:
+            set_cached_item(payload, *key)
+        return review_day_response(payload, merge_metadata)
+    finally:
+        lock.release()
+
+
+def load_review_report(start, end_exclusive, merge_metadata):
     from DB import WorkspaceExtract
 
-    merge_metadata = request.args.get("daily_batch") == "true"
     now = datetime.now(timezone.utc)
     cutoff = now.date() - timedelta(days=JM_RETENTION_DAYS)
     archived = []
