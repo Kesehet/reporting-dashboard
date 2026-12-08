@@ -141,3 +141,39 @@ class ExactTransactionSearchTests(unittest.TestCase):
         self.assertEqual(result["http_status"], 401)
         self.assertEqual(client.session.post.call_count, 1)
         sleep.assert_not_called()
+
+
+    def test_partial_day_keeps_transactions_when_one_list_and_detail_fail(self):
+        client = Mock()
+        client.make_request.side_effect = [
+            [{"id": 1, "trackingCode": "C-ONE", "formStatus": "Saved"}],
+            {"error": "JM HTTP 500"}, [],
+            {"propertyMap": {}}, {"error": "detail unavailable"},
+        ]
+        with patch("report_modules.search_txn.FluentAPITransactionSearch",
+                   return_value=FluentAPITransactionSearch(client)):
+            response = search_txn({"include_transaction_ids": "true", "allow_partial": "true"},
+                                  "2026-12-01", "2026-12-01", False)
+        self.assertTrue(response["incomplete"])
+        self.assertEqual(response["row_ids"], ["1"])
+        self.assertEqual(response["rows"][0][response["headers"].index("tracking_code")], "C-ONE")
+        self.assertEqual(client.make_request.call_args_list[-1].kwargs["retries"], 3)
+
+    def test_failed_lists_are_not_reported_as_empty_success(self):
+        client = Mock()
+        client.make_request.side_effect = [{"error": "JM failed"}, [], []]
+        with patch("report_modules.search_txn.FluentAPITransactionSearch",
+                   return_value=FluentAPITransactionSearch(client)):
+            result = search_txn({"include_transaction_ids": "true", "allow_partial": "true"},
+                                "2026-12-01", "2026-12-01", False)
+        self.assertTrue(result["incomplete"])
+        self.assertEqual(result["rows"], [])
+
+    def test_day_budget_skips_further_network_requests(self):
+        from time import monotonic
+        client = FluentAPIBase("https://example.test", username="test", password="test")
+        client.deadline = monotonic() - 1
+        client.session = Mock()
+        result = client.make_request("/txnquery/listValues", {}, use_cache=False)
+        self.assertIn("error", result)
+        client.session.post.assert_not_called()
