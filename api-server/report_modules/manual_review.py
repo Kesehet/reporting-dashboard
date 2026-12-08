@@ -277,6 +277,7 @@ def review_visits(job, transactions, now):
         yield {
             "started": started, "finished": finished, "duration": duration,
             "outcome": outcome, "reviewer": reviewer, "notes": notes, "active": active,
+            "matched_tasks": tasks, "step_status": step_status,
         }
 
 
@@ -411,10 +412,12 @@ def persist_live_reviews(jobs):
                 save_snapshot(sql.connection, job["jobRefNumber"], job)
             except Exception as error:
                 success = False
-                current_app.logger.error("Manual Review snapshot write failed: %s", type(error).__name__)
+                from report_modules.workspace_archive import sql_error_diagnostic
+                current_app.logger.error("Manual Review snapshot write failed: %s", sql_error_diagnostic(error))
     except Exception as error:
         success = False
-        current_app.logger.error("Manual Review archive connection failed: %s", type(error).__name__)
+        from report_modules.workspace_archive import sql_error_diagnostic
+        current_app.logger.error("Manual Review archive connection failed: %s", sql_error_diagnostic(error))
     finally:
         sql.disconnect()
     return success
