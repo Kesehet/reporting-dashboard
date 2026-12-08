@@ -1,10 +1,22 @@
 export function validateManualReviewBatch(batch) {
     if (!batch || !Array.isArray(batch.rows) || batch.rows.some(row =>
         !row || typeof row.application_id !== 'string' || !row.application_id ||
-        !Array.isArray(row.notes) || !Array.isArray(row._review_notes))) {
+        !Array.isArray(row.notes) ||
+        (row._review_notes != null && (!Array.isArray(row._review_notes) ||
+            row._review_notes.some(visit => !visit || !Array.isArray(visit.notes)))))) {
         throw new Error('Invalid Manual Review response.');
     }
-    return batch;
+    // Older deployed backend builds return the full report row without
+    // daily merge metadata. Accept those rows during rolling deployment.
+    return {
+        ...batch,
+        rows: batch.rows.map(row => Array.isArray(row._review_notes) ? row : {
+            ...row,
+            _latest_review_started: null,
+            _review_notes: [{started: null, notes: row.notes}],
+            _legacy_review_row: true,
+        }),
+    };
 }
 
 export function combineManualReviewDays(days, batches) {
@@ -18,7 +30,9 @@ export function combineManualReviewDays(days, batches) {
         }
     }
     return [...grouped.values()].map(rows => {
-        const ordered = [...rows].sort((a, b) => {
+        // Without review timestamps, creation-day order is the only
+        // reliable ordering available. Never drop valid legacy rows.
+        const ordered = rows.some(row => row._legacy_review_row) ? rows : [...rows].sort((a, b) => {
             const first = time(a._latest_review_started), second = time(b._latest_review_started);
             return first === second ? 0 : first < second ? -1 : 1;
         });
