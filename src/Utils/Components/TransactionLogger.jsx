@@ -5,6 +5,7 @@ import { Dropdown } from 'primereact/dropdown';
 import { Button } from 'primereact/button';
 import '../../Styles/transactionLogger.css';
 import ChartCard from './ChartCard';
+import ReportLoadProgress from './ReportLoadProgress';
 import ChartDataService from '../../Services/ChartDataService';
 import { loggerDays, combineLoggerDays, fetchLoggerDays } from '../transactionLoggerDays';
 import FNBDataTable from './FNBDataTable';
@@ -50,7 +51,8 @@ const DailyTransactionResults = ({ startDate, endDate, formCode }) => {
     if (!days) return <p role="alert">Invalid date range.</p>;
 
     return <>
-        {result.loading && <p role="status">Loading transactions...</p>}
+        <ReportLoadProgress loaded={result.batches.size} total={days.length}
+            loading={result.loading} label="Loading transactions" />
         {!result.loading && result.failures.size > 0 && <div role="alert">
             Some dates could not be loaded. Results are incomplete.
             <Button type="button" label="Retry failed dates" icon="pi pi-refresh"
