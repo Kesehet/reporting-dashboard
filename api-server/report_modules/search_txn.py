@@ -34,6 +34,7 @@ class FluentAPIBase:
         self.password = password or os.getenv("TJM_PASSWORD") or os.getenv("FLUENT_API_PASSWORD")
         
         self.timeout = timeout
+        self.deadline = None
         
         self.session = requests.Session()
         self.session.auth = HTTPBasicAuth(self.username, self.password)
@@ -56,6 +57,7 @@ class FluentAPIBase:
 
         is_txn_list = url.endswith("/txnquery/listValues")
         is_list_query = is_txn_list or url.endswith("/jobquery/listValues")
+        is_detail_query = url.endswith("/txnquery/firstValue") or "/transactions/v1/" in url
 
         def cacheable(value):
             # Reject error objects and malformed list entries, including old cache files.
@@ -63,6 +65,8 @@ class FluentAPIBase:
                 return isinstance(value, list) and (not is_txn_list or all(
                     isinstance(item, dict) and item.get("id") for item in value
                 ))
+            if is_detail_query and not isinstance(value, dict):
+                return False
             return value is not None and not (isinstance(value, dict) and
                 (value.get("error") or value.get("status") == "error"))
 
@@ -80,12 +84,16 @@ class FluentAPIBase:
             print(f"{filepath}")
 
         for attempt in range(retries):
+            remaining = self.deadline - time.monotonic() if self.deadline is not None else None
+            if remaining is not None and remaining <= 0:
+                return {"error": "Journey Manager day time budget exhausted"}
+            timeout = self.timeout if remaining is None else (min(5, remaining), min(20, remaining))
             try:
                 
                 if method == "POST":
-                    response = self.session.post(url, json=data, timeout=self.timeout)
+                    response = self.session.post(url, json=data, timeout=timeout)
                 if method == "GET":
-                    response = self.session.get(url, json=data, timeout=self.timeout)
+                    response = self.session.get(url, json=data, timeout=timeout)
                     
                 response.raise_for_status()
                 r = response.text
@@ -93,8 +101,8 @@ class FluentAPIBase:
                     print("Response from Server", r)
 
                 r = json.loads(r)
-                if is_list_query and not cacheable(r):
-                    raise ValueError("Journey Manager returned an invalid list response")
+                if (is_list_query or is_detail_query) and not cacheable(r):
+                    raise ValueError("Journey Manager returned an invalid response")
 
                 if use_cache and cacheable(r):
                     # Daily requests may share transaction-detail cache entries.
@@ -126,7 +134,10 @@ class FluentAPIBase:
                 logger.warning("JM request failed (endpoint=%s, status=%s, attempt=%s/%s, reason=%s)",
                                url.rsplit("/", 1)[-1], status, attempt + 1, retries, type(e).__name__)
                 if not permanent and attempt < retries - 1:
-                    time.sleep(min(delay * (2 ** attempt), 10))
+                    pause = min(delay * (2 ** attempt), 10)
+                    if self.deadline is not None:
+                        pause = min(pause, max(0, self.deadline - time.monotonic()))
+                    time.sleep(pause)
                 else:
                     return {"error": "Journey Manager request failed", "http_status": status}
 
@@ -151,9 +162,13 @@ class FluentAPITransactionSearch:
                    form_code: str,
                    just_tracking_code: bool,
                    full_response: bool,
-                   include_transaction_ids: bool = False
+                   include_transaction_ids: bool = False,
+                   incomplete_reasons=None
                    ) -> Dict[str, Any]:
             
+        partial = incomplete_reasons is not None
+        if partial and isinstance(self.client, FluentAPIBase):
+            self.client.deadline = time.monotonic() + 100
         all_possible_results = []
         tracking_codes = {}
         seen_ids = set()
@@ -189,8 +204,11 @@ class FluentAPITransactionSearch:
                 )
 
             payloads = [direct_payloads]
+            query_names = ["exact" if tracking_code else "fatal-error"]
+
             if not tracking_code:
                 for status in ("Abandoned", "Saved"):
+                    query_names.append(status)
                     payloads.append(self.client.make_request(
                         "/txnquery/listValues",
                         data={
@@ -204,18 +222,32 @@ class FluentAPITransactionSearch:
                         delay=2,
                     ))
 
-            if any(not isinstance(payload, list) for payload in payloads):
-                raise TransactionSearchError("Journey Manager did not return a transaction list")
+            valid_payloads = []
+            for name, payload in zip(query_names, payloads):
+                if not isinstance(payload, list):
+                    if not partial:
+                        raise TransactionSearchError("Journey Manager did not return a transaction list")
+                    incomplete_reasons.add("transaction lists")
+                    logger.warning("Transaction Logger incomplete list (date=%s, query=%s)", interval["start_date"], name)
+                else:
+                    valid_payloads.append(payload)
+            payloads = valid_payloads
 
             all_transactions = []
             for payload in payloads:
                 for txn in payload:
                     if not isinstance(txn, dict):
+                        if partial:
+                            incomplete_reasons.add("transaction lists")
+                            continue
                         raise TransactionSearchError("Journey Manager returned an invalid transaction")
                     if tracking_code and str(txn.get("trackingCode", "")).upper() != tracking_code.upper():
                         continue
                     txn_id = txn.get("id")
                     if not txn_id:
+                        if partial:
+                            incomplete_reasons.add("transaction lists")
+                            continue
                         raise TransactionSearchError("Transaction payload did not include an id")
                     if txn_id in seen_ids:
                         continue
@@ -238,15 +270,26 @@ class FluentAPITransactionSearch:
                 
                 property_response = self.client.make_request(
                     '/txnquery/firstValue', 
-                    data = {"setId": str(txn_id), "withPropertyMap": True}, retries=1, delay=2, **request_options)
+                    data = {"setId": str(txn_id), "withPropertyMap": True}, retries=3 if partial else 1, delay=2, **request_options)
                 
-                if include_transaction_ids and (not isinstance(property_response, dict) or property_response.get("error") or property_response.get("status") == "error"):
-                    raise TransactionSearchError("Journey Manager transaction properties could not be loaded")
+                properties_failed = (not isinstance(property_response, dict) or property_response.get("error") or property_response.get("status") == "error" or not isinstance(property_response.get("propertyMap", {}), dict))
+                if properties_failed and include_transaction_ids:
+                    if not partial:
+                        raise TransactionSearchError("Journey Manager transaction properties could not be loaded")
+                    incomplete_reasons.add("transaction properties")
+                    property_response = {}
                 result["properties"] = property_response.get("propertyMap",{})
 
                 result["isBankerAssisted"] = result.get("properties",{}).get("isBankerAssisted", "")
                 result["Start Date"] = result.get("transaction",{}).get("timeCreated", "")
-                result["Associated Tracking Codes"] = ', '.join(list(json.loads(result.get("properties",{}).get("FormInfoMap", "{}")).keys()))
+                form_info = result.get("properties",{}).get("FormInfoMap", "{}")
+                try:
+                    form_info = json.loads(form_info) if isinstance(form_info, str) else form_info
+                    result["Associated Tracking Codes"] = ", ".join(form_info.keys()) if isinstance(form_info, dict) else ""
+                except (ValueError, TypeError):
+                    result["Associated Tracking Codes"] = ""
+                    if partial:
+                        incomplete_reasons.add("transaction properties")
                 result["Form Name"] = result.get("transaction",{}).get("formName", "")
 
 
@@ -271,18 +314,21 @@ class FluentAPITransactionSearch:
                         is_error = True
                         break
                 
-                result["is_error"] = is_error
-                result['error'] = error_now
+                result["is_error"] = None if properties_failed else is_error
+                result['error'] = None if properties_failed else error_now
                 result["tracking_code"] = result.get("transaction",{}).get("trackingCode", "Missing tracking code")
 
                 
 
                 result["aa_call"] = self.client.make_request(
-                        f'/transactions/v1/{txn_id}', method="GET", retries=1, delay=2, data={}, debug=False, is_fluent_api=False, **request_options
+                        f'/transactions/v1/{txn_id}', method="GET", retries=3 if partial else 1, delay=2, data={}, debug=False, is_fluent_api=False, **request_options
                     )
                 
                 if include_transaction_ids and (not isinstance(result["aa_call"], dict) or result["aa_call"].get("error") or result["aa_call"].get("status") == "error"):
-                    raise TransactionSearchError("Journey Manager transaction details could not be loaded")
+                    if not partial:
+                        raise TransactionSearchError("Journey Manager transaction details could not be loaded")
+                    incomplete_reasons.add("transaction details")
+                    result["aa_call"] = {}
                 result["submissionGroupNames"] = result["aa_call"].get("submissionGroupNames", "")
                 result["Form Status"] = result.get("transaction",{}).get("formStatus", "Missing Form Status")
                 
@@ -322,11 +368,14 @@ def search_txn(params: Dict, start_date: str, end_date: str, just_tracking_code:
     full_response = params.get("full_response", False)
     include_ids = (not just_tracking_code and not any(tracking_codes)
                    and str(params.get('include_transaction_ids', '')).lower() == 'true')
+    partial = include_ids and start_date == end_date and str(params.get("allow_partial", "")).lower() == "true"
+    incomplete_reasons = set() if partial else None
     result = []
     for tracking_code in tracking_codes:
         result.append(
             searcher.search_txn(tracking_code, start_date, end_date, form_code, just_tracking_code, full_response,
-                                **({'include_transaction_ids': True} if include_ids else {}))
+                                **({'include_transaction_ids': True} if include_ids else {}),
+                                **({'incomplete_reasons': incomplete_reasons} if partial else {}))
         )
         # with open(f".cache_requests/{tracking_code}_cached.json", "w") as f:
         #     f.write(json.dumps(searcher.search_txn(tracking_code, start_date, end_date, form_code, just_tracking_code, full_response=True), indent=4))
@@ -339,6 +388,8 @@ def search_txn(params: Dict, start_date: str, end_date: str, just_tracking_code:
         for s in r:
             final_result.append(s)
     if len(final_result) == 0:
+        if incomplete_reasons:
+            return {"headers": [], "rows": [], "row_ids": [], "incomplete": True}
         return {
             "headers" : ["-"],
             "rows" : [["No txns found"]]
@@ -350,6 +401,9 @@ def search_txn(params: Dict, start_date: str, end_date: str, just_tracking_code:
     }
     if include_ids:
         response["row_ids"] = row_ids
+    if incomplete_reasons:
+        logger.warning("Transaction Logger incomplete day (date=%s, failed=%s)", start_date, ", ".join(sorted(incomplete_reasons)))
+        response["incomplete"] = True
     return response
     
 
