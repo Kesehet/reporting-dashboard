@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { dataParser, getColorforTransactionType } from './Utils';
 import ChartDataService from '../../Services/ChartDataService';
+import { reportTableCSV } from '../reportTableCSV';
 import { DataTable } from 'primereact/datatable';
 import { Column } from 'primereact/column';
 import 'primereact/resources/themes/saga-blue/theme.css';
@@ -161,17 +162,8 @@ const FNBDataTable = ({ data, extraParams = {}, styleNow = {}, rowDetails = null
     };
 
     const exportCSV = () => {
-        let csvContent = TableData.headers.join(',') + '\n';
-
-        csvContent += TableData.rows
-            .map((row) =>
-                row.map((cell) =>
-                    typeof cell === 'object'
-                        ? JSON.stringify(cell)
-                        : cell
-                ).join(',')
-            )
-            .join('\n');
+        if (disableExport) return;
+        const csvContent = reportTableCSV(TableData.headers, TableData.rows);
 
         const blob = new Blob(
             [csvContent],
@@ -188,6 +180,7 @@ const FNBDataTable = ({ data, extraParams = {}, styleNow = {}, rowDetails = null
         document.body.appendChild(link);
         link.click();
         document.body.removeChild(link);
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
     };
 
     const dynamicColumns = TableData.headers.map((header, index) => (
