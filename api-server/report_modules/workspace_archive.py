@@ -9,6 +9,7 @@ import hashlib
 import json
 import re
 import logging
+from threading import Lock
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +27,7 @@ ARCHIVE_KEY = "_reportingTimelineArchive"
 JOB_FIELDS = list(dict.fromkeys(JOB_ATTRIBUTES + ["timeCreated", "timeFinished", "properties", "txns.properties"]))
 TXN_FIELDS = list(dict.fromkeys(TXN_ATTRIBUTES + ["properties"]))
 PAGE_SIZE = 100
+_SCHEMA_LOCK = Lock()
 
 
 def sql_error_diagnostic(error):
@@ -56,12 +58,28 @@ def sql_error_diagnostic(error):
 
 
 def ensure_archive(connection):
-    """Validate the existing table only; no new tables or columns are required."""
-    cursor = connection.cursor()
-    try:
-        cursor.execute(f"SELECT TOP 0 trackingCode,currentQueue,assignedTo,formName,timeCreated,jobRefNumber,dump FROM {TABLE}")
-    finally:
-        cursor.close()
+    """Add the missing nullable dump column to the existing table, then validate."""
+    with _SCHEMA_LOCK:
+        cursor = connection.cursor()
+        try:
+            cursor.execute("SELECT COL_LENGTH(N'DigitalReport.dbo.WorkspaceExtract', N'dump')")
+            row = cursor.fetchone()
+            if row is None:
+                raise RuntimeError("Could not inspect WorkspaceExtract schema.")
+            if row[0] is None:
+                cursor.execute(f"""
+                    IF COL_LENGTH(N'DigitalReport.dbo.WorkspaceExtract', N'dump') IS NULL
+                        ALTER TABLE {TABLE} ADD [dump] NVARCHAR(MAX) NULL;
+                """)
+                connection.commit()
+                logger.info("WorkspaceExtract dump column ensured.")
+            cursor.execute(f"SELECT TOP 0 trackingCode,currentQueue,assignedTo,formName,timeCreated,jobRefNumber,dump FROM {TABLE}")
+        except Exception as error:
+            connection.rollback()
+            logger.error("Workspace archive schema check failed: %s", sql_error_diagnostic(error))
+            raise
+        finally:
+            cursor.close()
 
 
 def decode_dump(value):
