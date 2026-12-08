@@ -9,11 +9,14 @@ import os
 import time
 from typing import Any, Dict, Optional
 import hashlib
+import logging
 import tempfile
 import requests
 from requests.auth import HTTPBasicAuth
 from config import get_env_value
 from jm_endpoints import jm_fluent_base_url
+
+logger = logging.getLogger(__name__)
 
 
 class FluentAPIBase:
@@ -51,10 +54,15 @@ class FluentAPIBase:
         cache_key = json.dumps([method, url, self.username, data], sort_keys=True)
         filepath = os.path.join(cache_dir, hashlib.sha256(cache_key.encode("utf-8")).hexdigest() + ".json")
 
+        is_txn_list = url.endswith("/txnquery/listValues")
+        is_list_query = is_txn_list or url.endswith("/jobquery/listValues")
+
         def cacheable(value):
-            # Error responses are not data, and a list query must return a list.
-            if url.endswith("/txnquery/listValues") or url.endswith("/jobquery/listValues"):
-                return isinstance(value, list)
+            # Reject error objects and malformed list entries, including old cache files.
+            if is_list_query:
+                return isinstance(value, list) and (not is_txn_list or all(
+                    isinstance(item, dict) and item.get("id") for item in value
+                ))
             return value is not None and not (isinstance(value, dict) and
                 (value.get("error") or value.get("status") == "error"))
 
@@ -85,6 +93,8 @@ class FluentAPIBase:
                     print("Response from Server", r)
 
                 r = json.loads(r)
+                if is_list_query and not cacheable(r):
+                    raise ValueError("Journey Manager returned an invalid list response")
 
                 if use_cache and cacheable(r):
                     # Daily requests may share transaction-detail cache entries.
@@ -110,12 +120,15 @@ class FluentAPIBase:
                 return r
                 
             except Exception as e:
-                if debug:
-                    print(f"Error calling url: {url}. Attempt {attempt + 1} of {retries}. Error: {str(e)}")
-                if attempt < retries - 1:
-                    time.sleep(delay)
+                status = e.response.status_code if isinstance(e, requests.HTTPError) and e.response is not None else None
+                permanent = status is not None and 400 <= status < 500 and status not in (408, 429)
+                # Log only diagnostic metadata, never credentials or transaction payloads.
+                logger.warning("JM request failed (endpoint=%s, status=%s, attempt=%s/%s, reason=%s)",
+                               url.rsplit("/", 1)[-1], status, attempt + 1, retries, type(e).__name__)
+                if not permanent and attempt < retries - 1:
+                    time.sleep(min(delay * (2 ** attempt), 10))
                 else:
-                    return {"error": e, "url": url, "data": data}
+                    return {"error": "Journey Manager request failed", "http_status": status}
 
     
 
@@ -172,7 +185,7 @@ class FluentAPITransactionSearch:
             request_options = {"use_cache": False} if tracking_code else {}
 
             direct_payloads = self.client.make_request(
-                '/txnquery/listValues', data=base_payload, retries=1, delay=2, **request_options
+                '/txnquery/listValues', data=base_payload, retries=3, delay=2, **request_options
                 )
 
             payloads = [direct_payloads]
@@ -187,7 +200,7 @@ class FluentAPITransactionSearch:
                             "setFormStatus": status,
                             "setFormCode": form_code,
                         },
-                        retries=1,
+                        retries=3,
                         delay=2,
                     ))
 
