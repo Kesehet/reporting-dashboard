@@ -4,9 +4,7 @@ import { Button } from 'primereact/button';
 import { Tag } from 'primereact/tag';
 import '../Styles/manualReviewReport.css';
 import { Column } from 'primereact/column';
-import sessionHeaders from '../Services/sessionHeaders';
-
-import apiBaseUrl from '../Services/apiBaseUrl';
+import { fetchReportDay } from '../Services/reportJobService';
 import ReportLoadProgress from '../Utils/Components/ReportLoadProgress';
 import { loggerDays, fetchDayBatches } from '../Utils/transactionLoggerDays';
 import { combineManualReviewDays, validateManualReviewBatch } from '../Utils/manualReviewDays';
@@ -67,17 +65,7 @@ export default function ManualReviewReport({ onApplicationSelect } = {}) {
     useEffect(() => {
         if (!query) return undefined;
         const controller = new AbortController();
-        const fetchDay = async day => {
-            const params = new URLSearchParams({ start_date: day, end_date: day, daily_batch: 'true' });
-            const response = await fetch(`${apiBaseUrl()}/reports/manual-review?${params}`, {
-                headers: sessionHeaders(),
-                cache: 'no-store',
-                signal: controller.signal,
-            });
-            if (!response.ok) throw new Error(`Manual Review HTTP ${response.status}`);
-            const result = await response.json();
-            return result;
-        };
+        const fetchDay = day => fetchReportDay('manual-review', day, { signal: controller.signal });
         fetchDayBatches(query.pending, fetchDay, (day, batch, failure) => {
             setFailedDays(previous => {
                 const next = new Map(previous);
