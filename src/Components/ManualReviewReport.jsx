@@ -87,7 +87,7 @@ export default function ManualReviewReport({ onApplicationSelect } = {}) {
                 });
                 if (batch.incomplete) console.warn('Manual Review incomplete date:', day);
             }
-        }, controller.signal, 3, validateManualReviewBatch).then(() => {
+        }, controller.signal, 7, validateManualReviewBatch).then(() => {
             if (!controller.signal.aborted) setLoading(false);
         });
         return () => controller.abort();
