@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api-server"))
-from report_modules.manual_review import archived_review_jobs, build_report, combine_review_jobs, job_rows, persist_live_reviews, cached_review_day, load_review_report
+from report_modules.manual_review import archived_review_jobs, build_report, combine_review_jobs, job_rows, persist_live_reviews, cached_review_day, load_review_report, cached_live_review_jobs
 
 
 class ManualReviewReportTests(unittest.TestCase):
@@ -276,7 +276,7 @@ class ManualReviewReportTests(unittest.TestCase):
             "timeCreated": day.isoformat() + "T00:00:00Z"
         }]}
         with app.app_context(), patch("DB.WorkspaceExtract"), \
-                patch("report_modules.manual_review.job_rows", return_value=[job]), \
+                patch("report_modules.manual_review.cached_live_review_jobs", return_value=[job]), \
                 patch("report_modules.manual_review.persist_live_reviews", return_value=False), \
                 patch("report_modules.manual_review.channels_for", side_effect=RuntimeError("SQL unavailable")):
             result = load_review_report(day, day + timedelta(days=1), True).get_json()
@@ -285,3 +285,19 @@ class ManualReviewReportTests(unittest.TestCase):
         self.assertFalse(result["archive_saved"])
         self.assertTrue(result["channel_lookup_failed"])
         self.assertNotIn("incomplete", result)
+
+
+    def test_raw_workspace_jobs_reused_when_archive_write_needs_retry(self):
+        from cache_manager import clear_all_cache
+        day = date(2026, 12, 1)
+        workspace = Mock(base_url="https://example.test/workspaces", username="test")
+        jobs = [{"jobRefNumber": "C-A1"}]
+        with tempfile.TemporaryDirectory() as directory, \
+                patch("cache_manager.CACHE_DIR", directory), \
+                patch("report_modules.manual_review.job_rows", return_value=jobs) as fetch:
+            for _ in range(2):
+                self.assertEqual(cached_live_review_jobs(workspace, day, day + timedelta(days=1)), jobs)
+            fetch.assert_called_once()
+            clear_all_cache()
+            self.assertEqual(cached_live_review_jobs(workspace, day, day + timedelta(days=1)), jobs)
+            self.assertEqual(fetch.call_count, 2)
