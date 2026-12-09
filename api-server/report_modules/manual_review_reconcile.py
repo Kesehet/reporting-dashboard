@@ -6,7 +6,6 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from jm_endpoints import JM_RETENTION_DAYS
 from report_modules.manual_review import (
     build_report, combine_review_jobs, job_rows, load_archived_reviews,
     normalized, review_visits, timestamp, tracking_code,
@@ -87,20 +86,17 @@ def fetch_jobs(start, end, now):
     """Match report creation-date windows; never write snapshots or use response cache."""
     from DB import WorkspaceExtract
 
-    cutoff = now.date() - timedelta(days=JM_RETENTION_DAYS)
     jobs = {}
     day = start
     while day <= end:
         next_day = day + timedelta(days=1)
-        archived = load_archived_reviews(day, next_day) if day <= cutoff else []
-        live = []
-        if day >= cutoff:
-            workspace = WorkspaceExtract(setup_table=False)
-            try:
-                live = list(job_rows(workspace, day, next_day))
-            finally:
-                if workspace.session is not None:
-                    workspace.session.close()
+        archived = load_archived_reviews(day, next_day)
+        workspace = WorkspaceExtract(setup_table=False)
+        try:
+            live = list(job_rows(workspace, day, next_day))
+        finally:
+            if workspace.session is not None:
+                workspace.session.close()
         for job in combine_review_jobs(archived, live):
             ref = job["jobRefNumber"]
             if ref not in jobs or not job.get("_manualReviewCapturedAt"):
@@ -116,8 +112,8 @@ def main(argv):
     parser.add_argument("--workspace-ids", type=Path, help="Text file with one completed task tracking code per line")
     parser.add_argument("--output", type=Path, required=True, help="New local JSON diagnostic file")
     args = parser.parse_args(argv)
-    if not 0 <= (args.end - args.start).days < 31:
-        parser.error("Select a creation date range of 1 to 31 days.")
+    if args.start > args.end or args.end == date.max:
+        parser.error("Select a valid creation date range.")
     supplied = None
     if args.workspace_ids:
         supplied = [line.strip() for line in args.workspace_ids.read_text(encoding="utf-8-sig").splitlines() if line.strip()]

@@ -55,7 +55,7 @@ def tx_params(day, form):
 
 def cache_key(kind, day, form):
     if kind == "manual-review":
-        return ("Manual Review daily v3", day)
+        return ("Manual Review daily v4", day)
     return ("Transaction Logger", day, day, tx_params(day, form))
 
 
@@ -133,7 +133,7 @@ def start_report_job(kind):
         return jsonify(error="Invalid report request"), 400
     try:
         day = date.fromisoformat(args.get("day", "")).isoformat()
-        if day != args.get("day"):
+        if day != args.get("day") or day == date.max.isoformat():
             raise ValueError
     except (ValueError, TypeError, OverflowError):
         return jsonify(error="Invalid report date"), 400

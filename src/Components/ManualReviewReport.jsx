@@ -160,7 +160,6 @@ export default function ManualReviewReport({ onApplicationSelect } = {}) {
         event.preventDefault();
         let days;
         try {
-            if ((Date.parse(end) - Date.parse(start)) / 86400000 > 30) throw new Error('Select an application creation date range of 1 to 31 days.');
             days = loggerDays(start, end);
         } catch (failure) {
             setError(failure.message);
@@ -204,13 +203,6 @@ export default function ManualReviewReport({ onApplicationSelect } = {}) {
             </div>}
 
             {rows && <>
-                <div className="manual-review__message">Report dates: {query.start} through {query.end} ({query.days.length} days)</div>
-                {coverage.historical > 0 && <div className="manual-review__message" role="status">
-                    Historical results include available saved records only. Full historical coverage cannot be verified.
-                    {coverage.noHistory.length > 0 && ` No saved job history for ${coverage.noHistory.length} selected dates.`}
-                    {complete && " Counts and CSV reflect available records."}
-                </div>}
-
                 <section className="manual-review__panel">
                     <h2>Review summary</h2>
 

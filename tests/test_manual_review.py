@@ -278,6 +278,7 @@ class ManualReviewReportTests(unittest.TestCase):
             "timeCreated": day.isoformat() + "T00:00:00Z"
         }]}
         with app.app_context(), patch("DB.WorkspaceExtract"), \
+                patch("report_modules.manual_review.load_archived_reviews", return_value=[]), \
                 patch("report_modules.manual_review.cached_live_review_jobs", return_value=[job]), \
                 patch("report_modules.manual_review.persist_live_reviews", return_value=False), \
                 patch("report_modules.manual_review.channels_for", side_effect=RuntimeError("SQL unavailable")):
@@ -334,6 +335,7 @@ class ManualReviewReportTests(unittest.TestCase):
         with app.app_context(), patch("DB.WorkspaceExtract"), patch("DB.SQLConn") as sql, \
                 patch("report_modules.workspace_archive.ensure_archive"), \
                 patch("report_modules.workspace_archive.save_snapshot", side_effect=error) as save, \
+                patch("report_modules.manual_review.load_archived_reviews", return_value=[]), \
                 patch("report_modules.manual_review.cached_live_review_jobs", return_value=jobs), \
                 patch("report_modules.manual_review.channels_for", return_value={}):
             result = load_review_report(day, day + timedelta(days=1), True).get_json()
@@ -351,6 +353,7 @@ class ManualReviewReportTests(unittest.TestCase):
             "timeCreated": day.isoformat() + "T00:00:00Z"
         }]}
         with app.app_context(), patch("DB.WorkspaceExtract"), \
+                patch("report_modules.manual_review.load_archived_reviews", return_value=[]), \
                 patch("report_modules.manual_review.cached_live_review_jobs", return_value=[job]), \
                 patch("report_modules.manual_review.persist_live_reviews", side_effect=RuntimeError("archive unavailable")), \
                 patch("report_modules.manual_review.channels_for", return_value={}):
@@ -406,33 +409,89 @@ class ManualReviewReportTests(unittest.TestCase):
             self.assertEqual(list(Path(directory).glob("*.cache")), [])
 
 
-    def test_older_dates_return_archived_rows_and_explicit_coverage(self):
+    def test_older_dates_check_both_sources_and_deduplicate_live_jobs(self):
         app = Flask(__name__)
-        day = datetime.now(timezone.utc).date() - timedelta(days=20)
+        day = datetime.now(timezone.utc).date() - timedelta(days=90)
+        def job(ref):
+            return {"jobRefNumber": ref, "timeCreated": day.isoformat() + "T00:00:00Z",
+                    "steps": [{"name": "Manual Review", "status": "Completed",
+                               "timeCreated": day.isoformat() + "T01:00:00Z"}]}
+        archived = [{**job(ref), "_manualReviewCapturedAt": day.isoformat() + "T12:00:00Z"}
+                    for ref in ("C-OLD", "C-BOTH")]
+        live = [job(ref) for ref in ("C-LIVE", "C-BOTH")]
+        with app.app_context(), patch("DB.WorkspaceExtract") as workspace, \
+                patch("report_modules.manual_review.load_archived_reviews", return_value=archived) as archive, \
+                patch("report_modules.manual_review.cached_live_review_jobs", return_value=live) as fetch, \
+                patch("report_modules.manual_review.persist_live_reviews", return_value=False) as save, \
+                patch("report_modules.manual_review.channels_for", return_value={}):
+            payload = load_review_report(day, day + timedelta(days=1), True).get_json()
+        self.assertEqual(payload["created_from"], day.isoformat())
+        self.assertEqual(payload["created_through"], day.isoformat())
+        self.assertEqual(payload["history_coverage"], "both")
+        self.assertEqual(payload["archive_job_count"], 2)
+        self.assertEqual(payload["workspace_job_count"], 2)
+        self.assertNotIn("incomplete", payload)
+        rows = {row["application_id"]: row for row in payload["rows"]}
+        self.assertEqual(set(rows), {"C-OLD", "C-LIVE", "C-BOTH"})
+        self.assertTrue(rows["C-OLD"]["archived"])
+        self.assertFalse(rows["C-BOTH"]["archived"])
+        archive.assert_called_once_with(day, day + timedelta(days=1))
+        fetch.assert_called_once_with(workspace.return_value, day, day + timedelta(days=1))
+        save.assert_called_once_with(live)
+
+    def test_empty_archive_does_not_skip_older_workspace_dates(self):
+        app = Flask(__name__)
+        day = datetime.now(timezone.utc).date() - timedelta(days=180)
+        with app.app_context(), patch("DB.WorkspaceExtract"), \
+                patch("report_modules.manual_review.load_archived_reviews", return_value=[]) as archive, \
+                patch("report_modules.manual_review.cached_live_review_jobs", return_value=[]) as fetch:
+            payload = load_review_report(day, day + timedelta(days=1), True).get_json()
+        self.assertEqual(payload["rows"], [])
+        self.assertEqual(payload["history_coverage"], "both")
+        self.assertNotIn("incomplete", payload)
+        archive.assert_called_once()
+        fetch.assert_called_once()
+
+    def test_workspace_failure_retains_available_archived_rows(self):
+        app = Flask(__name__)
+        day = datetime.now(timezone.utc).date() - timedelta(days=90)
         job = {"jobRefNumber": "C-OLD", "timeCreated": day.isoformat() + "T00:00:00Z",
                "_manualReviewCapturedAt": day.isoformat() + "T12:00:00Z",
                "steps": [{"name": "Manual Review", "status": "Completed",
                           "timeCreated": day.isoformat() + "T01:00:00Z"}]}
-        with app.app_context(), patch("DB.WorkspaceExtract") as workspace, \
-                patch("report_modules.manual_review.load_archived_reviews", return_value=[job]) as archive, \
+        with app.app_context(), patch("DB.WorkspaceExtract"), \
+                patch("report_modules.manual_review.load_archived_reviews", return_value=[job]), \
+                patch("report_modules.manual_review.cached_live_review_jobs", side_effect=RuntimeError("unavailable")), \
                 patch("report_modules.manual_review.channels_for", return_value={}):
             payload = load_review_report(day, day + timedelta(days=1), True).get_json()
-            self.assertEqual(payload["created_from"], day.isoformat())
-            self.assertEqual(payload["created_through"], day.isoformat())
-            self.assertEqual(payload["history_coverage"], "archive_only")
-            self.assertEqual(payload["archive_job_count"], 1)
-            self.assertEqual(payload["rows"][0]["application_id"], "C-OLD")
-            self.assertTrue(payload["rows"][0]["archived"])
-            archive.assert_called_once_with(day, day + timedelta(days=1))
-            workspace.assert_not_called()
+        self.assertEqual(payload["rows"][0]["application_id"], "C-OLD")
+        self.assertTrue(payload["incomplete"])
+        self.assertEqual(payload["history_coverage"], "archive_only")
 
-    def test_no_saved_history_is_not_represented_as_live_zero(self):
+    def test_archive_read_failure_retains_live_results(self):
         app = Flask(__name__)
-        day = datetime.now(timezone.utc).date() - timedelta(days=20)
-        with app.app_context(), patch("DB.WorkspaceExtract") as workspace, \
-                patch("report_modules.manual_review.load_archived_reviews", return_value=[]):
+        day = datetime.now(timezone.utc).date() - timedelta(days=90)
+        job = {"jobRefNumber": "C-LIVE", "steps": [{"name": "Manual Review",
+                "status": "In Progress", "timeCreated": day.isoformat() + "T01:00:00Z"}]}
+        with app.app_context(), patch("DB.WorkspaceExtract"), \
+                patch("report_modules.manual_review.load_archived_reviews", side_effect=RuntimeError("SQL unavailable")), \
+                patch("report_modules.manual_review.cached_live_review_jobs", return_value=[job]), \
+                patch("report_modules.manual_review.persist_live_reviews", return_value=False), \
+                patch("report_modules.manual_review.channels_for", return_value={}):
             payload = load_review_report(day, day + timedelta(days=1), True).get_json()
-            self.assertEqual(payload["rows"], [])
-            self.assertEqual(payload["history_coverage"], "archive_only")
-            self.assertEqual(payload["archive_job_count"], 0)
-            workspace.assert_not_called()
+        self.assertEqual(payload["rows"][0]["application_id"], "C-LIVE")
+        self.assertEqual(payload["history_coverage"], "live_only")
+        self.assertTrue(payload["incomplete"])
+
+    def test_legacy_route_accepts_ranges_longer_than_31_days(self):
+        from report_modules.manual_review import manual_review_api
+        app = Flask(__name__)
+        app.register_blueprint(manual_review_api)
+        with patch("report_modules.manual_review.verify_microsoft_token", return_value={"sub": "test"}), \
+                patch("report_modules.manual_review.load_review_report",
+                      side_effect=lambda *_: jsonify(rows=[])) as load:
+            response = app.test_client().get(
+                "/reports/manual-review?start_date=2026-01-01&end_date=2026-12-08",
+                headers={"X-MSAL-ID-Token": "test"})
+        self.assertEqual(response.status_code, 200)
+        load.assert_called_once_with(date(2026, 1, 1), date(2026, 12, 9), False)

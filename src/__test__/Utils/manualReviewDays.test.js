@@ -116,3 +116,22 @@ test('a selected 31-day range is not truncated to the seven-day default', async 
         noHistory: selected.slice(7),
     });
 });
+
+
+test('90 selected days query both sources without truncating to the default window', async () => {
+    const selected = loggerDays('2026-09-10', '2026-12-08');
+    expect(selected).toHaveLength(90);
+    const batches = new Map();
+    const fetchDay = jest.fn(async day => ({
+        rows: [{application_id: 'C-' + day, notes: []}],
+        history_coverage: 'both', historical: false, archive_job_count: 0, workspace_job_count: 1,
+    }));
+    await fetchDayBatches(selected, fetchDay, (day, batch, error) => {
+        expect(error).toBeUndefined();
+        batches.set(day, batch);
+    }, undefined, 7, validateManualReviewBatch);
+    expect(fetchDay).toHaveBeenCalledTimes(90);
+    expect(new Set(fetchDay.mock.calls.map(([day]) => day))).toEqual(new Set(selected));
+    expect(combineManualReviewDays(selected, batches)).toHaveLength(90);
+    expect(manualReviewCoverage(selected, batches)).toEqual({historical: 0, noHistory: []});
+});
