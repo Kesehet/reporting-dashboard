@@ -173,18 +173,23 @@ class ExactTransactionSearchTests(unittest.TestCase):
         from cache_manager import clear_all_cache
         client = FluentAPIBase("https://example.test", username="test", password="test")
         client.session = Mock()
-        client.session.post.return_value = Mock(text='[{"id":1}]')
+        client.session.post.side_effect = [
+            Mock(text='[{"id":1}]'), Mock(text='{"propertyMap":{"isBankerAssisted":"true"}}'),
+            Mock(text='[{"id":1}]'),
+        ]
         client.session.get.return_value = Mock(text='{"submissionGroupNames":[]}')
         with tempfile.TemporaryDirectory() as directory, patch("cache_manager.CACHE_DIR", directory):
             for _ in range(2):
                 self.assertEqual(client.make_request("/txnquery/listValues", {}), [{"id": 1}])
+                self.assertEqual(client.make_request("/txnquery/firstValue", {"setId": "1"}),
+                                 {"propertyMap": {"isBankerAssisted": "true"}})
                 self.assertEqual(client.make_request("/transactions/v1/1", {}, method="GET"),
                                  {"submissionGroupNames": []})
-            self.assertEqual(client.session.post.call_count, 1)
+            self.assertEqual(client.session.post.call_count, 2)
             self.assertEqual(client.session.get.call_count, 1)
             self.assertIsNone(client.session.post.call_args.kwargs["timeout"])
             self.assertIsNone(client.session.get.call_args.kwargs["timeout"])
-            self.assertEqual(len(list(Path(directory).glob("*.cache"))), 2)
+            self.assertEqual(len(list(Path(directory).glob("*.cache"))), 3)
             clear_all_cache()
             client.make_request("/txnquery/listValues", {})
-            self.assertEqual(client.session.post.call_count, 2)
+            self.assertEqual(client.session.post.call_count, 3)
