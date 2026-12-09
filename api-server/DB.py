@@ -1001,7 +1001,7 @@ class WorkspaceExtract:
         else:
             return resp[0]
 
-    def login(self) -> bool:
+    def login(self, timeout=None) -> bool:
         # Set up the session
         self.session = requests.Session()
         self.session.verify = True  # SSL verification
@@ -1020,7 +1020,7 @@ class WorkspaceExtract:
                     "j_password": self.password
                 },
                 headers={"Content-Type": "application/x-www-form-urlencoded"},
-                timeout=30
+                timeout=timeout
             )
             
             # Check for JSESSIONID cookie

@@ -21,10 +21,8 @@ OUTCOMES = {
 }
 JOB_PAGE_SIZE = 20
 DETAIL_BATCH_SIZE = 10
-QUERY_TIMEOUT_SECONDS = 60
 # Bound concurrent cache misses without retaining an unbounded date-lock map.
 _DAILY_CACHE_LOCKS = tuple(Lock() for _ in range(64))
-_DAILY_CACHE_WAIT_SECONDS = 120
 
 
 class WorkspaceReportError(Exception):
@@ -60,7 +58,7 @@ def query_jobs(workspace, payload, stage):
             response = workspace.session.post(
                 workspace.base_url.rstrip("/") + "/secure/api/v1/job/query",
                 json={**payload, "fetchOffset": offset},
-                timeout=(10, QUERY_TIMEOUT_SECONDS),
+                timeout=None,
                 allow_redirects=False,
             )
         except Timeout:
@@ -95,7 +93,7 @@ def query_jobs(workspace, payload, stage):
 
 
 def job_rows(workspace, start, end):
-    if not workspace.login():
+    if not workspace.login(timeout=None):
         raise WorkspaceReportError("Journey Manager Workspace sign-in failed.")
 
     date_filter = {
@@ -518,8 +516,7 @@ def cached_review_day(day, merge_metadata):
     # A cache miss for this day has at most one active loader per process.
     # Do not supersede a slow Workspace request and start a duplicate scan.
     lock = _DAILY_CACHE_LOCKS[hash(key) % len(_DAILY_CACHE_LOCKS)]
-    if not lock.acquire(timeout=_DAILY_CACHE_WAIT_SECONDS):
-        return jsonify(error="Manual Review is still loading. Please retry."), 503
+    lock.acquire()
     try:
         payload = cached_payload()
         if payload is not None:
@@ -536,6 +533,18 @@ def cached_review_day(day, merge_metadata):
         return review_day_response(payload, merge_metadata)
     finally:
         lock.release()
+
+
+def cached_live_review_jobs(workspace, start, end):
+    from cache_manager import get_cached_item, set_cached_item
+    key = ("Manual Review Workspace jobs v1", str(workspace.base_url), str(workspace.username),
+           start.isoformat(), end.isoformat())
+    cached = get_cached_item(*key)
+    if isinstance(cached, list):
+        return cached
+    jobs = list(job_rows(workspace, start, end))
+    set_cached_item(jobs, *key)
+    return jobs
 
 
 def load_review_report(start, end_exclusive, merge_metadata):
@@ -560,7 +569,7 @@ def load_review_report(start, end_exclusive, merge_metadata):
         if end_exclusive > cutoff:
             workspace = WorkspaceExtract(setup_table=False)
             try:
-                live = list(job_rows(workspace, max(start, cutoff), end_exclusive))
+                live = cached_live_review_jobs(workspace, max(start, cutoff), end_exclusive)
             finally:
                 if workspace.session is not None:
                     workspace.session.close()
