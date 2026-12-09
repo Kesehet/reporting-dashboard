@@ -95,7 +95,7 @@ def generate_cache(_unused=None):
     completed = failed = 0
     update_metrics("cache_gen_error", f"Starting cache generation for {total} requests.")
     # Default business reports first; limit simultaneous calls to avoid flooding JM.
-    for batch, workers in ((review, 2), (transactions, 3), (remaining, 1)):
+    for batch, workers in ((review, 3), (transactions, 3), (remaining, 1)):
         with ThreadPoolExecutor(max_workers=workers) as executor:
             futures = {executor.submit(warm_request, method, path, headers): path
                        for method, path in batch}
