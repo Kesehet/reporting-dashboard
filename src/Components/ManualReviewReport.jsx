@@ -203,13 +203,6 @@ export default function ManualReviewReport({ onApplicationSelect } = {}) {
             </div>}
 
             {rows && <>
-                <div className="manual-review__message">Report dates: {query.start} through {query.end} ({query.days.length} days)</div>
-                {coverage.historical > 0 && <div className="manual-review__message" role="status">
-                    Some selected dates could not be checked against all sources. Available records are shown.
-                    {coverage.noHistory.length > 0 && ` No saved job history for ${coverage.noHistory.length} selected dates.`}
-                    {complete && " Counts and CSV reflect available records."}
-                </div>}
-
                 <section className="manual-review__panel">
                     <h2>Review summary</h2>
 
