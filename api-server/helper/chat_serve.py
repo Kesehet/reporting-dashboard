@@ -35,7 +35,7 @@ def _chart_key(name: str, start_date: str, end_date: str, params: dict) -> str:
     return f"{name}|{start_date}|{end_date}|{_normalize_params_for_key(params)}"
 
 
-def _acquire_or_wait_for_slot(key: str):
+def _acquire_or_wait_for_slot(key: str, wait_indefinitely=False):
     """
     Returns a tuple (role, event_obj) where:
       - role == "owner": caller is responsible for computing and must signal completion via event.
@@ -66,6 +66,10 @@ def _acquire_or_wait_for_slot(key: str):
 
             ev = entry["event"]
             started_at = entry["started_at"]
+
+        if wait_indefinitely:
+            ev.wait()
+            return "waiter_completed", None
 
         # Compute deadline relative to the original owner's start
         deadline = started_at + _MAX_WAIT_SECONDS
