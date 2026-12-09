@@ -52,3 +52,19 @@ export function combineManualReviewDays(days, batches) {
         };
     }).sort((a, b) => a.application_id.localeCompare(b.application_id));
 }
+
+
+export function manualReviewCoverage(days, batches) {
+    const archiveDays = days.filter(day => {
+        const batch = batches.get(day);
+        return batch && (batch.history_coverage === 'archive_only' ||
+            batch.history_coverage === 'retention_boundary' || batch.historical === true);
+    });
+    return {
+        historical: archiveDays.length,
+        noHistory: archiveDays.filter(day => {
+            const batch = batches.get(day);
+            return batch.history_coverage === 'archive_only' && batch.archive_job_count === 0;
+        }),
+    };
+}
