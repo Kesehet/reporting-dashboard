@@ -394,14 +394,15 @@ def combine_review_jobs(archived, live):
 
 
 def persist_live_reviews(jobs):
-    """Persist fresh Workspace data before it is eligible for the daily cache."""
+    """Best-effort archive persistence; never fail a successful live report."""
     if not jobs:
         return True
     from DB import SQLConn
-    from report_modules.workspace_archive import ensure_archive, save_snapshot
-    sql = SQLConn()
+    from report_modules.workspace_archive import ensure_archive, save_snapshot, sql_error_diagnostic
+    sql = None
     success = True
     try:
+        sql = SQLConn()
         sql.connect()
         if not sql.connection:
             raise RuntimeError("Reporting database connection unavailable.")
@@ -411,14 +412,25 @@ def persist_live_reviews(jobs):
                 save_snapshot(sql.connection, job["jobRefNumber"], job)
             except Exception as error:
                 success = False
-                from report_modules.workspace_archive import sql_error_diagnostic
-                current_app.logger.error("Manual Review snapshot write failed: %s", sql_error_diagnostic(error))
+                diagnostic = sql_error_diagnostic(error)
+                current_app.logger.error("Manual Review snapshot write failed: %s", diagnostic)
+                if "category=permission denied" in diagnostic or (
+                    "SQLSTATE=42000" in diagnostic and
+                    re.search(r"(?:native=|,)229(?:,|;)", diagnostic)
+                ):
+                    # SQL Server rejected a write to the shared archive table.
+                    # Do not repeat the same denied operation for every job.
+                    break
     except Exception as error:
         success = False
-        from report_modules.workspace_archive import sql_error_diagnostic
         current_app.logger.error("Manual Review archive connection failed: %s", sql_error_diagnostic(error))
     finally:
-        sql.disconnect()
+        if sql is not None:
+            try:
+                sql.disconnect()
+            except Exception as error:
+                success = False
+                current_app.logger.error("Manual Review archive cleanup failed: %s", sql_error_diagnostic(error))
     return success
 
 
@@ -606,7 +618,12 @@ def load_review_report(start, end_exclusive, merge_metadata):
         current_app.logger.warning("Manual Review Workspace query failed: %s", type(error).__name__)
         return jsonify(error="Journey Manager could not return the Manual Review history."), 502
 
-    archive_saved = persist_live_reviews(live)
+    try:
+        archive_saved = persist_live_reviews(live)
+    except Exception as error:
+        # Even an unexpected archive helper error must not discard live rows.
+        archive_saved = False
+        current_app.logger.error("Manual Review archive unavailable: %s", type(error).__name__)
     channels_failed = False
     try:
         channels = channels_for([row["application_id"] for row in rows if not row["channel"]])
@@ -617,6 +634,8 @@ def load_review_report(start, end_exclusive, merge_metadata):
 
     for row in rows:
         row["channel"] = row["channel"] or channels.get(row["application_id"], "Unknown")
+    current_app.logger.info("Manual Review report ready (start=%s, rows=%s, archive_saved=%s)",
+                            start.isoformat(), len(rows), archive_saved)
     return jsonify(rows=rows, historical=historical,
                    archive_saved=archive_saved,
                    **({"incomplete": True} if archive_read_failed else {}),
