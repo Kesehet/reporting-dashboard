@@ -1,27 +1,20 @@
+"""Warm default report dates before replaying the regular chart URL list."""
 import os
-import json
 import re
-import requests
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
+from urllib.parse import urlencode
+import requests
 from dotenv import load_dotenv
 from metrics import update_metrics
-from daily_api_key import make_daily_api_key
 
-update_metrics("cache_gen", f"started {datetime.now().isoformat()}")
-# Load environment variables from .env file
-load_dotenv()
-BASE_URL = "http://127.0.0.1:5000"  # Cache generation runs on the API server.
-API_KEY_SECRET = os.getenv("ALL_FILTERS_CHART_API_KEY")
-
-# Function to resolve __OFFSET_N__ placeholders in URLs
-def resolve_url_placeholders(url):
-    def replace_offset(match):
-        offset = int(match.group(1))
-        date = datetime.today() + timedelta(days=offset)
-        return date.strftime("%Y-%m-%d")
-    return re.sub(r"__OFFSET_(-?\d+)__", replace_offset, url)
+BASE_URL = "http://127.0.0.1:5000"
 
 
+def resolve_url_placeholders(url, today=None):
+    today = today or datetime.today().date()
+    return re.sub(r"__OFFSET_(-?\d+)__",
+                  lambda match: (today + timedelta(days=int(match.group(1)))).isoformat(), url)
 
 
 def strip_api_key_query(url_path):
@@ -33,49 +26,96 @@ def strip_api_key_query(url_path):
     return path + ("?" + "&".join(filters) if filters else "")
 
 
-# Read URLs from the text file, without replaying legacy URL credentials.
-with open("logged_chart_urls.txt", "r") as f:
-    urls = [strip_api_key_query(line.strip()) for line in f if line.strip()]
-unique_urls = list(set(urls))
-unique_urls.sort()
+def default_report_requests(today):
+    """Match the two UI defaults exactly: today and the previous six dates."""
+    review, transactions = [], []
+    for offset in range(7):
+        day = (today - timedelta(days=offset)).isoformat()
+        dates = {"start_date": day, "end_date": day}
+        review.append(("POST", "/internal/cache/manual-review?" + urlencode(dates)))
+        # Parameter insertion order must match ChartDataService, since the existing
+        # chart cache hashes the ordered request dictionary.
+        transactions.append(("GET", "/charts/Transaction%20Logger?" + urlencode({
+            **dates, "form_code": "fnb-consumer", "include_transaction_ids": "true",
+            "allow_partial": "true", "showComma": "false", "eCATrackingCode": "%",
+        })))
+    return review, transactions
 
-with open("logged_chart_urls.txt", "w") as f:
-    for url in unique_urls:
-        f.write(url+"\n")
+
+def warm_request(method, path, headers):
+    if not path.startswith("/") or path.startswith("//"):
+        raise ValueError("Invalid local cache request path")
+    response = requests.request(method, BASE_URL + path, headers=headers, timeout=None,
+                                allow_redirects=False)
+    if not 200 <= response.status_code < 300:
+        raise RuntimeError("HTTP " + str(response.status_code))
+    if "application/json" in response.headers.get("Content-Type", ""):
+        payload = response.json()
+        if isinstance(payload, dict) and (payload.get("error") or payload.get("incomplete")
+                                          or payload.get("status") == "error"
+                                          or payload.get("warmed") is False):
+            raise ValueError("Report returned incomplete or failed data")
+        if isinstance(payload, dict) and payload.get("archive_saved") is False:
+            return "report cached; SQL archive not saved"
+    elif path.startswith(("/internal/cache/manual-review", "/charts/Transaction%20Logger?")):
+        raise ValueError("Expected JSON report response")
+    return "cached"
 
 
-# Prepare list to store JSON responses
-responses = []
-
-update_metrics("cache_gen_error", f"Starting to generate cache for {len(urls)}.")
-
-
-ctr = 0
-failed = 0
-# Ping each URL and collect the response
-for url_path in urls:
-    ctr += 1
-    resolved_path = resolve_url_placeholders(url_path)
-    full_url = BASE_URL.rstrip("/") + resolved_path
+def generate_cache(_unused=None):
+    load_dotenv()
+    secret = os.getenv("ALL_FILTERS_CHART_API_KEY")
+    if not secret:
+        raise RuntimeError("Cache generator API key is not configured.")
+    headers = {"X-API-KEY": secret, "X-Usage-Source": "cache-generator"}
+    update_metrics("cache_gen", f"started {datetime.now().isoformat()}")
+    today = datetime.today().date()
+    review, transactions = default_report_requests(today)
     try:
-        response = requests.get(full_url, headers={'X-API-KEY': API_KEY_SECRET, 'X-Usage-Source': 'cache-generator'} if API_KEY_SECRET else {}, timeout=60)
-        response.raise_for_status()
-        if "application/json" in response.headers.get("Content-Type", ""):
-            payload = response.json()
-            if isinstance(payload, dict) and (payload.get("error") or payload.get("status") == "error"):
-                raise ValueError("Chart returned an error response")
-        update_metrics("cache_gen_error", f"Generated cache for {ctr}/{len(urls)}.")
-    except Exception as e:
-        failed += 1
-        update_metrics("cache_gen_error", str(e))
+        with open("logged_chart_urls.txt", "r", encoding="utf-8") as handle:
+            urls = sorted({strip_api_key_query(line.strip()) for line in handle if line.strip()})
+    except FileNotFoundError:
+        urls = []
+    # Do not rewrite the live URL log: the API can append new entries concurrently.
+    # Deduplicate the resolved defaults and old replay requests.
+    known = set(review + transactions)
+    # Legacy logged report paths may use literal spaces rather than %20.
+    known_paths = {path.replace(" ", "%20") for _, path in known}
+    remaining = []
+    for url in urls:
+        path = resolve_url_placeholders(url, today).replace(" ", "%20")
+        # Historical report traffic must not expand the default seven-day warmup.
+        if path.startswith(("/charts/Transaction%20Logger?", "/charts/Transaction%20Logger%20Recent%20Txns?",
+                            "/reports/manual-review?", "/internal/cache/manual-review?")):
+            continue
+        if path not in known_paths:
+            remaining.append(("GET", path))
+            known_paths.add(path)
+    total = len(review) + len(transactions) + len(remaining)
+    completed = failed = 0
+    update_metrics("cache_gen_error", f"Starting cache generation for {total} requests.")
+    # Default business reports first; limit simultaneous calls to avoid flooding JM.
+    for batch, workers in ((review, 2), (transactions, 3), (remaining, 1)):
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            futures = {executor.submit(warm_request, method, path, headers): path
+                       for method, path in batch}
+            for future in as_completed(futures):
+                path = futures[future]
+                completed += 1
+                try:
+                    status = future.result()
+                    print(f"[{completed}/{total}] {status}: {path.split('?')[0]}")
+                    update_metrics("cache_gen_error", f"Processed {completed}/{total}; {failed} failed.")
+                except Exception as exc:
+                    failed += 1
+                    # Avoid recording query payloads, credentials or customer data.
+                    print(f"[{completed}/{total}] Failed {path.split('?')[0]}: {type(exc).__name__}")
+                    update_metrics("cache_gen_error", f"Processed {completed}/{total}; {failed} failed.")
+    update_metrics("cache_gen", f"ended {datetime.now().isoformat()}")
+    update_metrics("cache_gen_error", f"Cached {total - failed}/{total} requests; {failed} failed.")
+    print(f"Cached {total - failed}/{total} requests; {failed} failed.")
+    return failed
 
 
-
-print(f"Completed requests to {len(urls)} URLs.")
-update_metrics("cache_gen", f"ended {datetime.now().isoformat()}")
-update_metrics("cache_gen_error", f"Cached {len(urls) - failed}/{len(urls)} URLs; {failed} failed.")
-if failed:
-    raise SystemExit(1)
-
-
-
+if __name__ == "__main__":
+    raise SystemExit(1 if generate_cache() else 0)
