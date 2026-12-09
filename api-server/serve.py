@@ -210,7 +210,10 @@ def charts(name):
         return _chart_http_response(cached_data, csv_requested)
 
     # Coordination: either become the owner (compute) or wait for the owner to finish
-    role, ev = _acquire_or_wait_for_slot(key)
+    if name in ("Transaction Logger", "Transaction Logger Recent Txns"):
+        role, ev = _acquire_or_wait_for_slot(key, wait_indefinitely=True)
+    else:
+        role, ev = _acquire_or_wait_for_slot(key)
 
     if role != "owner":
         # Not the owner; re-check cache after waiting
@@ -695,7 +698,7 @@ if __name__ == "__main__":
         sys.exit(0)
 
     # Every real API startup begins with a fresh chart/Manual Review cache.
-    # Leave the persistent jm_cache and SQL archive untouched.
+    # Legacy jm_cache is unused; leave historical files and SQL archive untouched.
     clear_all_cache()
 
     # Repair the existing archive schema without preventing the API from starting.
