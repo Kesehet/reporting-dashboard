@@ -321,10 +321,12 @@ def non_eca_dds_data_webhook():
 
 @app.route('/generate_cache')
 def generate_cache():
+    if request.remote_addr not in ("127.0.0.1", "::1") or (request_identity() or {}).get("role") != "api_key":
+        return unauthorized()
     import cache_gen
     try:
-        cache_gen.generate_cache(app.config['CSV_FOLDER'])
-        return jsonify({'message': 'Cache generated successfully'})
+        failed = cache_gen.generate_cache()
+        return jsonify({'message': 'Cache generation finished', 'failed': failed}), (502 if failed else 200)
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 @app.route('/clear_cache')
@@ -685,8 +687,7 @@ if __name__ == "__main__":
         )
         for module in required_modules:
             importlib.import_module(module)
-        # cache_gen runs API calls when imported; inspect its bundled presence
-        # without executing those network calls.
+        # Verify the standalone cache-generator module is bundled.
         if importlib.util.find_spec("cache_gen") is None:
             raise RuntimeError("Missing packaged cache_gen module")
         print(
