@@ -9,7 +9,6 @@ from requests import RequestException, Timeout
 
 from authentication import request_identity, unauthorized, verify_microsoft_token, verify_token
 from role_filter import all_groups
-from jm_endpoints import JM_RETENTION_DAYS
 
 
 manual_review_api = Blueprint("manual_review", __name__)
@@ -510,11 +509,11 @@ def manual_review():
     try:
         start = date.fromisoformat(request.args.get("start_date", ""))
         end = date.fromisoformat(request.args.get("end_date", ""))
-        if not 0 <= (end - start).days < 31:
+        if start > end:
             raise ValueError
         end_exclusive = end + timedelta(days=1)
     except (ValueError, OverflowError):
-        return jsonify(error="Select an application creation date range of 1 to 31 days."), 400
+        return jsonify(error="Select a valid application creation date range."), 400
 
     merge_metadata = request.args.get("daily_batch") == "true"
     print(f"Manual Review {start} through {end}: authorized", flush=True)
@@ -560,7 +559,7 @@ def cached_review_day(day, merge_metadata, *, retry_archive=False):
     """Reuse complete day responses in the standard, restart-cleared chart cache."""
     from cache_manager import get_cached_item, set_cached_item
 
-    key = ("Manual Review daily v3", day.isoformat())
+    key = ("Manual Review daily v4", day.isoformat())
 
     def cached_payload():
         payload = get_cached_item(*key)
@@ -620,39 +619,42 @@ def load_review_report(start, end_exclusive, merge_metadata):
     from DB import WorkspaceExtract
 
     now = datetime.now(timezone.utc)
-    cutoff = now.date() - timedelta(days=JM_RETENTION_DAYS)
     archived = []
     live = []
-    historical = start <= cutoff
     archive_read_failed = False
-    if historical:
+    workspace_read_failed = False
+
+    # Workspace retention is not assumed. Consult both sources for every
+    # requested date, even if it predates the normal seven-day warmup.
+    day = start
+    while day < end_exclusive:
+        next_day = day + timedelta(days=1)
         try:
-            archived = load_archived_reviews(start, min(end_exclusive, cutoff + timedelta(days=1)))
+            archived.extend(load_archived_reviews(day, next_day))
         except Exception as error:
-            current_app.logger.error("Manual Review archive lookup failed: %s", type(error).__name__)
-            if end_exclusive <= cutoff:
-                return jsonify(error="Archived Manual Review history could not be loaded."), 503
+            current_app.logger.warning("Manual Review archive lookup failed (date=%s, reason=%s)",
+                                       day, type(error).__name__)
             archive_read_failed = True
-
-    try:
-        if end_exclusive > cutoff:
+        workspace = None
+        try:
             workspace = WorkspaceExtract(setup_table=False)
-            try:
-                live = cached_live_review_jobs(workspace, max(start, cutoff), end_exclusive)
-            finally:
-                if workspace.session is not None:
+            live.extend(cached_live_review_jobs(workspace, day, next_day))
+        except Exception as error:
+            current_app.logger.warning("Manual Review Workspace lookup failed (date=%s, reason=%s)",
+                                       day, type(error).__name__)
+            workspace_read_failed = True
+        finally:
+            if workspace is not None and workspace.session is not None:
+                try:
                     workspace.session.close()
-        rows = build_report(combine_review_jobs(archived, live), now, include_merge_metadata=merge_metadata)
-    except WorkspaceReportError as error:
-        current_app.logger.warning("Manual Review Workspace query failed: %s", error)
-        return jsonify(error=str(error)), 502
-    except Timeout as error:
-        current_app.logger.warning("Manual Review query timed out: %s", error)
-        return jsonify(error="Journey Manager job history request timed out. Try a shorter date range."), 504
-    except (RequestException, ValueError, TypeError, AttributeError) as error:
-        current_app.logger.warning("Manual Review Workspace query failed: %s", type(error).__name__)
-        return jsonify(error="Journey Manager could not return the Manual Review history."), 502
+                except Exception:
+                    current_app.logger.warning("Manual Review Workspace session cleanup failed")
+        day = next_day
 
+    # A source failure must never erase successful results from the other
+    # source, nor masquerade as a successful empty day.
+    rows = build_report(combine_review_jobs(archived, live), now,
+                        include_merge_metadata=merge_metadata)
     try:
         archive_saved = persist_live_reviews(live)
     except Exception as error:
@@ -671,15 +673,15 @@ def load_review_report(start, end_exclusive, merge_metadata):
         row["channel"] = row["channel"] or channels.get(row["application_id"], "Unknown")
     current_app.logger.info("Manual Review report ready (start=%s, rows=%s, archive_saved=%s)",
                             start.isoformat(), len(rows), archive_saved)
-    # A successful archive read is not proof that all historical jobs were
-    # captured before JM purged them. Keep coverage separate from HTTP success.
-    history_coverage = ("archive_only" if end_exclusive <= cutoff else
-                        "retention_boundary" if historical else "live")
-    return jsonify(rows=rows, historical=historical,
+    history_coverage = ("unavailable" if workspace_read_failed and archive_read_failed else
+                        "archive_only" if workspace_read_failed else
+                        "live_only" if archive_read_failed else "both")
+    return jsonify(rows=rows, historical=workspace_read_failed,
                    created_from=start.isoformat(),
                    created_through=(end_exclusive - timedelta(days=1)).isoformat(),
                    history_coverage=history_coverage,
                    archive_job_count=len(archived),
+                   workspace_job_count=len(live),
                    archive_saved=archive_saved,
-                   **({"incomplete": True} if archive_read_failed else {}),
+                   **({"incomplete": True} if archive_read_failed or workspace_read_failed else {}),
                    **({"channel_lookup_failed": True} if channels_failed else {}))
