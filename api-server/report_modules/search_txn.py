@@ -8,9 +8,7 @@ import json
 import os
 import time
 from typing import Any, Dict, Optional
-import hashlib
 import logging
-import tempfile
 import requests
 from requests.auth import HTTPBasicAuth
 from config import get_env_value
@@ -27,14 +25,11 @@ class FluentAPIBase:
         base_url: str,
         username: Optional[str] = None,
         password: Optional[str] = None,
-        timeout: int = 600,
     ) -> None:
         self.base_url = jm_fluent_base_url(base_url)
         self.username = username or os.getenv("TJM_USERNAME") or os.getenv("FLUENT_API_USERNAME")
         self.password = password or os.getenv("TJM_PASSWORD") or os.getenv("FLUENT_API_PASSWORD")
         
-        self.timeout = timeout
-        self.deadline = None
         
         self.session = requests.Session()
         self.session.auth = HTTPBasicAuth(self.username, self.password)
@@ -48,12 +43,7 @@ class FluentAPIBase:
         if not is_fluent_api:
             url = url.replace("/fluentapi","")
 
-        cache_dir = "jm_cache"     
-        if use_cache:
-            os.makedirs(cache_dir, exist_ok=True)
-        
-        cache_key = json.dumps([method, url, self.username, data], sort_keys=True)
-        filepath = os.path.join(cache_dir, hashlib.sha256(cache_key.encode("utf-8")).hexdigest() + ".json")
+        cache_key = ("JM Fluent response v2", json.dumps([method, url, self.username, data], sort_keys=True))
 
         is_txn_list = url.endswith("/txnquery/listValues")
         is_list_query = is_txn_list or url.endswith("/jobquery/listValues")
@@ -72,30 +62,18 @@ class FluentAPIBase:
             return value is not None and not (isinstance(value, dict) and
                 (value.get("error") or value.get("status") == "error"))
 
-        if use_cache and os.path.exists(filepath):
-            try:
-                with open(filepath, "r", encoding="utf-8") as f:
-                    cached = json.load(f)
-                if cacheable(cached):
-                    if debug:
-                        print(f"Loading cached response: {filepath}")
-                    return cached
-            except (OSError, ValueError):
-                pass
-        elif debug:
-            print(f"{filepath}")
+        if use_cache:
+            cached = get_cached_item(*cache_key)
+            if cacheable(cached):
+                return cached
 
         for attempt in range(retries):
-            remaining = self.deadline - time.monotonic() if self.deadline is not None else None
-            if remaining is not None and remaining <= 0:
-                return {"error": "Journey Manager day time budget exhausted"}
-            timeout = self.timeout if remaining is None else (min(5, remaining), min(20, remaining))
             try:
                 
                 if method == "POST":
-                    response = self.session.post(url, json=data, timeout=timeout)
+                    response = self.session.post(url, json=data, timeout=None)
                 if method == "GET":
-                    response = self.session.get(url, json=data, timeout=timeout)
+                    response = self.session.get(url, json=data, timeout=None)
                     
                 response.raise_for_status()
                 r = response.text
@@ -107,26 +85,8 @@ class FluentAPIBase:
                     raise ValueError("Journey Manager returned an invalid response")
 
                 if use_cache and cacheable(r):
-                    # Daily requests may share transaction-detail cache entries.
-                    # Publish a complete JSON file atomically, never a partial write.
-                    temp_path = None
-                    try:
-                        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
-                                dir=cache_dir, prefix=".jm-cache-", delete=False) as f:
-                            temp_path = f.name
-                            json.dump(r, f, indent=2)
-                        os.replace(temp_path, filepath)
-                        temp_path = None
-                    except OSError:
-                        # A cache write failure must not discard a successful JM response.
-                        pass
-                    finally:
-                        if temp_path:
-                            try:
-                                os.unlink(temp_path)
-                            except OSError:
-                                pass
-                
+                    set_cached_item(r, *cache_key)
+
                 return r
                 
             except Exception as e:
@@ -137,8 +97,6 @@ class FluentAPIBase:
                                url.rsplit("/", 1)[-1], status, attempt + 1, retries, type(e).__name__)
                 if not permanent and attempt < retries - 1:
                     pause = min(delay * (2 ** attempt), 10)
-                    if self.deadline is not None:
-                        pause = min(pause, max(0, self.deadline - time.monotonic()))
                     time.sleep(pause)
                 else:
                     return {"error": "Journey Manager request failed", "http_status": status}
@@ -169,8 +127,6 @@ class FluentAPITransactionSearch:
                    ) -> Dict[str, Any]:
             
         partial = incomplete_reasons is not None
-        if partial and isinstance(self.client, FluentAPIBase):
-            self.client.deadline = time.monotonic() + 100
         all_possible_results = []
         tracking_codes = {}
         seen_ids = set()
@@ -199,7 +155,7 @@ class FluentAPITransactionSearch:
                     "setFetchLimit": "100",
                     "hasProperty": "Fatal Error",
                 })
-            request_options = {"use_cache": False} if tracking_code else {}
+            request_options = {}
 
             direct_payloads = self.client.make_request(
                 '/txnquery/listValues', data=base_payload, retries=3, delay=2, **request_options
