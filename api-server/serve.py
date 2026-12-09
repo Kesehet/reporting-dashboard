@@ -17,6 +17,7 @@ import os
 from DB import SQLConn, Transaction
 from report_modules.oppiq import oppiq_api, save_oppiq_csv
 from report_modules.manual_review import manual_review_api
+from report_modules.report_job_api import report_job_api
 from report_modules.transaction_timeline import timeline_api
 from waitress import serve
 import sched
@@ -51,6 +52,7 @@ app.register_blueprint(crypto_api)
 app.register_blueprint(authentication)
 app.register_blueprint(oppiq_api)
 app.register_blueprint(manual_review_api)
+app.register_blueprint(report_job_api)
 app.register_blueprint(timeline_api)
 app.register_blueprint(post_processing)
 install_usage_analytics(app)
@@ -681,7 +683,7 @@ if __name__ == "__main__":
 
         required_modules = (
             "DB", "authentication", "charts", "csvLoader", "decrypt_tools",
-            "helper.crypto_rotation", "report_modules.oppiq", "report_modules.manual_review_reconcile", "usage_analytics", "sqlite3",
+            "helper.crypto_rotation", "report_modules.oppiq", "report_modules.manual_review_reconcile", "report_modules.report_job_api", "usage_analytics", "sqlite3",
             "flask", "flask_cors", "waitress", "pyodbc",
             "pandas", "openpyxl", "Crypto", "cryptography", "jwt", "ldap3", "typing_extensions",
         )
