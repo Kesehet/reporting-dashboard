@@ -404,3 +404,35 @@ class ManualReviewReportTests(unittest.TestCase):
                 self.assertTrue(cached_review_day(day, True).get_json()["incomplete"])
             self.assertEqual(load.call_count, 2)
             self.assertEqual(list(Path(directory).glob("*.cache")), [])
+
+
+    def test_older_dates_return_archived_rows_and_explicit_coverage(self):
+        app = Flask(__name__)
+        day = datetime.now(timezone.utc).date() - timedelta(days=20)
+        job = {"jobRefNumber": "C-OLD", "timeCreated": day.isoformat() + "T00:00:00Z",
+               "_manualReviewCapturedAt": day.isoformat() + "T12:00:00Z",
+               "steps": [{"name": "Manual Review", "status": "Completed",
+                          "timeCreated": day.isoformat() + "T01:00:00Z"}]}
+        with app.app_context(), patch("DB.WorkspaceExtract") as workspace, \
+                patch("report_modules.manual_review.load_archived_reviews", return_value=[job]) as archive, \
+                patch("report_modules.manual_review.channels_for", return_value={}):
+            payload = load_review_report(day, day + timedelta(days=1), True).get_json()
+            self.assertEqual(payload["created_from"], day.isoformat())
+            self.assertEqual(payload["created_through"], day.isoformat())
+            self.assertEqual(payload["history_coverage"], "archive_only")
+            self.assertEqual(payload["archive_job_count"], 1)
+            self.assertEqual(payload["rows"][0]["application_id"], "C-OLD")
+            self.assertTrue(payload["rows"][0]["archived"])
+            archive.assert_called_once_with(day, day + timedelta(days=1))
+            workspace.assert_not_called()
+
+    def test_no_saved_history_is_not_represented_as_live_zero(self):
+        app = Flask(__name__)
+        day = datetime.now(timezone.utc).date() - timedelta(days=20)
+        with app.app_context(), patch("DB.WorkspaceExtract") as workspace, \
+                patch("report_modules.manual_review.load_archived_reviews", return_value=[]):
+            payload = load_review_report(day, day + timedelta(days=1), True).get_json()
+            self.assertEqual(payload["rows"], [])
+            self.assertEqual(payload["history_coverage"], "archive_only")
+            self.assertEqual(payload["archive_job_count"], 0)
+            workspace.assert_not_called()

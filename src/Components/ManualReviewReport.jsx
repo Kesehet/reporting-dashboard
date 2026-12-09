@@ -7,7 +7,7 @@ import { Column } from 'primereact/column';
 import { fetchReportDay } from '../Services/reportJobService';
 import ReportLoadProgress from '../Utils/Components/ReportLoadProgress';
 import { loggerDays, fetchDayBatches } from '../Utils/transactionLoggerDays';
-import { combineManualReviewDays, validateManualReviewBatch } from '../Utils/manualReviewDays';
+import { combineManualReviewDays, validateManualReviewBatch, manualReviewCoverage } from '../Utils/manualReviewDays';
 
 function localDate(date) {
     const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
@@ -65,7 +65,14 @@ export default function ManualReviewReport({ onApplicationSelect } = {}) {
     useEffect(() => {
         if (!query) return undefined;
         const controller = new AbortController();
-        const fetchDay = day => fetchReportDay('manual-review', day, { signal: controller.signal });
+        const fetchDay = async day => {
+            const batch = await fetchReportDay('manual-review', day, { signal: controller.signal });
+            if ((batch.created_from && batch.created_from !== day) ||
+                (batch.created_through && batch.created_through !== day)) {
+                throw new Error('Report response does not match the requested date.');
+            }
+            return batch;
+        };
         fetchDayBatches(query.pending, fetchDay, (day, batch, failure) => {
             setFailedDays(previous => {
                 const next = new Map(previous);
@@ -96,6 +103,7 @@ export default function ManualReviewReport({ onApplicationSelect } = {}) {
     const rows = useMemo(() => query ? combineManualReviewDays(query.days, batches) : null, [query, batches]);
     const complete = Boolean(query && !loading && !failedDays.size && batches.size === query.days.length);
 
+    const coverage = manualReviewCoverage(query?.days || [], batches);
     const filtered = (rows || []).filter(row =>
         (!type || row.application_type === type) && (!channel || row.channel === channel));
     const completed = filtered.filter(row => row.completed).length;
@@ -110,6 +118,8 @@ export default function ManualReviewReport({ onApplicationSelect } = {}) {
             ['Manual Review Report'],
             ['Created from', query.start],
             ['Created through', query.end],
+            ...(coverage.historical ? [['Historical coverage', 'Available archived records only; completeness not verified'],
+                ['Dates without saved job history', coverage.noHistory.join(', ')]] : []),
             ['Application type', type || 'All'],
             ['Channel', channel || 'All'],
             ['Application completion (details only)', completion === 'completed'
@@ -136,6 +146,16 @@ export default function ManualReviewReport({ onApplicationSelect } = {}) {
         downloadCsv(records, `Manual_Review_Report_${query.start}_to_${query.end}.csv`);
     }
 
+    function changeDate(setter, value) {
+        setter(value);
+        // Never leave results for the previous query under newly edited dates.
+        setQuery(null);
+        setBatches(new Map());
+        setFailedDays(new Map());
+        setLoading(false);
+        setError('');
+    }
+
     function run(event) {
         event.preventDefault();
         let days;
@@ -160,9 +180,9 @@ export default function ManualReviewReport({ onApplicationSelect } = {}) {
 
                 <form onSubmit={run} className="manual-review__controls">
                     <label>Created from <input type="date" required value={start} max={end}
-                        onChange={event => setStart(event.target.value)} /></label>
+                        onChange={event => changeDate(setStart, event.target.value)} /></label>
                     <label>Created through <input type="date" required value={end} min={start}
-                        onChange={event => setEnd(event.target.value)} /></label>
+                        onChange={event => changeDate(setEnd, event.target.value)} /></label>
                     <Button type="submit" label="Run report" icon="pi pi-search" loading={loading} />
                     <Button type="button" label="Export CSV" icon="pi pi-download"
                         onClick={exportReport} disabled={!complete} />
@@ -184,6 +204,12 @@ export default function ManualReviewReport({ onApplicationSelect } = {}) {
             </div>}
 
             {rows && <>
+                <div className="manual-review__message">Report dates: {query.start} through {query.end} ({query.days.length} days)</div>
+                {coverage.historical > 0 && <div className="manual-review__message" role="status">
+                    Historical results include available saved records only. Full historical coverage cannot be verified.
+                    {coverage.noHistory.length > 0 && ` No saved job history for ${coverage.noHistory.length} selected dates.`}
+                    {complete && " Counts and CSV reflect available records."}
+                </div>}
 
                 <section className="manual-review__panel">
                     <h2>Review summary</h2>

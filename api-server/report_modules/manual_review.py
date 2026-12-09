@@ -560,7 +560,7 @@ def cached_review_day(day, merge_metadata, *, retry_archive=False):
     """Reuse complete day responses in the standard, restart-cleared chart cache."""
     from cache_manager import get_cached_item, set_cached_item
 
-    key = ("Manual Review daily v2", day.isoformat())
+    key = ("Manual Review daily v3", day.isoformat())
 
     def cached_payload():
         payload = get_cached_item(*key)
@@ -671,7 +671,15 @@ def load_review_report(start, end_exclusive, merge_metadata):
         row["channel"] = row["channel"] or channels.get(row["application_id"], "Unknown")
     current_app.logger.info("Manual Review report ready (start=%s, rows=%s, archive_saved=%s)",
                             start.isoformat(), len(rows), archive_saved)
+    # A successful archive read is not proof that all historical jobs were
+    # captured before JM purged them. Keep coverage separate from HTTP success.
+    history_coverage = ("archive_only" if end_exclusive <= cutoff else
+                        "retention_boundary" if historical else "live")
     return jsonify(rows=rows, historical=historical,
+                   created_from=start.isoformat(),
+                   created_through=(end_exclusive - timedelta(days=1)).isoformat(),
+                   history_coverage=history_coverage,
+                   archive_job_count=len(archived),
                    archive_saved=archive_saved,
                    **({"incomplete": True} if archive_read_failed else {}),
                    **({"channel_lookup_failed": True} if channels_failed else {}))
