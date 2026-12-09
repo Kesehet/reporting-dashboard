@@ -39,7 +39,7 @@ const DailyTransactionResults = ({ startDate, endDate, formCode }) => {
                 }
                 return { ...previous, batches, failures };
             });
-        }, controller.signal).then(() => {
+        }, controller.signal, 7).then(() => {
             if (!controller.signal.aborted) setResult(previous => ({ ...previous, loading: false }));
         });
         return () => controller.abort();
