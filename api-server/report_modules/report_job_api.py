@@ -55,7 +55,7 @@ def tx_params(day, form):
 
 def cache_key(kind, day, form):
     if kind == "manual-review":
-        return ("Manual Review daily v3", day)
+        return ("Manual Review daily v4", day)
     return ("Transaction Logger", day, day, tx_params(day, form))
 
 
