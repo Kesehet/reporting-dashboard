@@ -1,5 +1,5 @@
-import { combineManualReviewDays, validateManualReviewBatch } from '../../Utils/manualReviewDays';
-import { fetchDayBatches } from '../../Utils/transactionLoggerDays';
+import { combineManualReviewDays, validateManualReviewBatch, manualReviewCoverage } from '../../Utils/manualReviewDays';
+import { fetchDayBatches, loggerDays } from '../../Utils/transactionLoggerDays';
 
 function row(id, started, active, seconds, notes, archived = false) {
     return {
@@ -94,4 +94,25 @@ test('legacy duplicate applications merge notes and durations without double cou
 test('invalid rows and malformed supplied metadata remain errors', () => {
     expect(() => validateManualReviewBatch({rows: [{application_id: 'C-A'}]})).toThrow();
     expect(() => validateManualReviewBatch({rows: [{application_id: 'C-A', notes: [], _review_notes: [{}]}]})).toThrow();
+});
+
+
+test('a selected 31-day range is not truncated to the seven-day default', async () => {
+    const selected = loggerDays('2026-11-08', '2026-12-08');
+    expect(selected).toHaveLength(31);
+    const batches = new Map();
+    const fetchDay = jest.fn(async day => ({
+        rows: [], history_coverage: day < '2026-12-02' ? 'archive_only' : 'live',
+        archive_job_count: 0,
+    }));
+    await fetchDayBatches(selected, fetchDay, (day, batch, error) => {
+        expect(error).toBeUndefined();
+        batches.set(day, batch);
+    }, undefined, 7, validateManualReviewBatch);
+    expect(fetchDay).toHaveBeenCalledTimes(31);
+    expect(batches.size).toBe(31);
+    expect(manualReviewCoverage(selected, batches)).toEqual({
+        historical: 24,
+        noHistory: selected.slice(7),
+    });
 });
