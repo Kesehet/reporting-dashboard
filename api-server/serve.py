@@ -701,6 +701,8 @@ if __name__ == "__main__":
     # Every real API startup begins with a fresh chart/Manual Review cache.
     # Legacy jm_cache is unused; leave historical files and SQL archive untouched.
     clear_all_cache()
+    from cache_manager import CACHE_DIR
+    print(f"Report cache reset: {os.path.abspath(CACHE_DIR)}", flush=True)
 
     # Repair the existing archive schema without preventing the API from starting.
     from report_modules.workspace_archive import ensure_archive, sql_error_diagnostic

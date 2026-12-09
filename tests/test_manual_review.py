@@ -358,3 +358,49 @@ class ManualReviewReportTests(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.get_json()["rows"][0]["application_id"], "C-A1")
             self.assertFalse(response.get_json()["archive_saved"])
+
+
+    def test_retry_reuses_scan_and_successful_detail_batches(self):
+        from report_modules.manual_review import WorkspaceReportError
+        day = date(2026, 12, 1)
+        jobs = [{"jobRefNumber": f"C-A{i}", "steps": [{"name": "Manual Review"}]}
+                for i in range(12)]
+        workspace = Mock(base_url="https://workspace.example", username="test")
+        with tempfile.TemporaryDirectory() as directory, patch("cache_manager.CACHE_DIR", directory), \
+                patch("report_modules.manual_review.query_jobs",
+                      side_effect=[iter(jobs), iter(jobs[:10]), WorkspaceReportError("HTTP 500"),
+                                   iter(jobs[10:])]) as query:
+            with self.assertRaises(WorkspaceReportError):
+                list(job_rows(workspace, day, day + timedelta(days=1), cache_stages=True))
+            self.assertEqual(list(job_rows(workspace, day, day + timedelta(days=1), cache_stages=True)), jobs)
+            self.assertEqual(query.call_count, 4)
+            self.assertEqual(list(job_rows(workspace, day, day + timedelta(days=1), cache_stages=True)), jobs)
+            self.assertEqual(query.call_count, 4)
+            self.assertEqual(workspace.login.call_count, 2)
+
+    def test_complete_report_with_unknown_channel_is_reusable(self):
+        app = Flask(__name__)
+        day = date(2026, 12, 1)
+        payload = {"rows": [{"application_id": "C-A1", "notes": [], "channel": "Unknown"}],
+                   "archive_saved": False, "channel_lookup_failed": True}
+        with tempfile.TemporaryDirectory() as directory, app.app_context(), \
+                patch("cache_manager.CACHE_DIR", directory), \
+                patch("report_modules.manual_review.load_review_report",
+                      side_effect=lambda *_: jsonify(payload)) as load:
+            self.assertEqual(cached_review_day(day, True).get_json(), payload)
+            self.assertEqual(cached_review_day(day, True).get_json(), payload)
+            load.assert_called_once()
+            cached_review_day(day, True, retry_archive=True)
+            self.assertEqual(load.call_count, 2)
+
+    def test_incomplete_history_is_not_cached_as_complete(self):
+        app = Flask(__name__)
+        day = date(2026, 12, 1)
+        with tempfile.TemporaryDirectory() as directory, app.app_context(), \
+                patch("cache_manager.CACHE_DIR", directory), \
+                patch("report_modules.manual_review.load_review_report",
+                      side_effect=lambda *_: jsonify(rows=[], incomplete=True, archive_saved=True)) as load:
+            for _ in range(2):
+                self.assertTrue(cached_review_day(day, True).get_json()["incomplete"])
+            self.assertEqual(load.call_count, 2)
+            self.assertEqual(list(Path(directory).glob("*.cache")), [])

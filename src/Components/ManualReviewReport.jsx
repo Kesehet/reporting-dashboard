@@ -74,8 +74,8 @@ export default function ManualReviewReport({ onApplicationSelect } = {}) {
                 cache: 'no-store',
                 signal: controller.signal,
             });
+            if (!response.ok) throw new Error(`Manual Review HTTP ${response.status}`);
             const result = await response.json();
-            if (!response.ok) throw new Error(result.error || 'Unable to load Manual Review.');
             return result;
         };
         fetchDayBatches(query.pending, fetchDay, (day, batch, failure) => {
@@ -86,15 +86,20 @@ export default function ManualReviewReport({ onApplicationSelect } = {}) {
                 return next;
             });
             if (failure) {
-                console.warn('Manual Review date could not be loaded:', day);
+                console.warn('Manual Review date could not be loaded:', day, failure.message);
             } else {
                 if (batch.archive_saved === false) console.warn('Manual Review archive write failed:', day);
                 if (batch.archive_saved == null && batch.rows.some(row => !row.archived)) {
                     console.warn('Manual Review archive write not confirmed:', day);
                 }
-                setBatches(previous => new Map(previous).set(day, batch));
+                setBatches(previous => {
+                    const existing = previous.get(day);
+                    if (batch.incomplete && existing && !batch.rows.length && existing.rows.length) return previous;
+                    return new Map(previous).set(day, batch);
+                });
+                if (batch.incomplete) console.warn('Manual Review incomplete date:', day);
             }
-        }, controller.signal, 2, validateManualReviewBatch).then(() => {
+        }, controller.signal, 3, validateManualReviewBatch).then(() => {
             if (!controller.signal.aborted) setLoading(false);
         });
         return () => controller.abort();
@@ -182,8 +187,11 @@ export default function ManualReviewReport({ onApplicationSelect } = {}) {
             {!loading && failedDays.size > 0 && <div className="manual-review__message" role="alert">
                 Some dates could not be fully loaded. Available applications are shown.
                 <Button type="button" label="Retry failed dates" icon="pi pi-refresh" onClick={() => {
+                    const pending = [...failedDays.keys()];
+                    if (!pending.length) return;
+                    console.info('Manual Review retrying dates:', pending);
                     setLoading(true);
-                    setQuery(previous => ({ ...previous, pending: [...failedDays.keys()] }));
+                    setQuery(previous => ({ ...previous, pending }));
                 }} />
             </div>}
 

@@ -92,49 +92,73 @@ def query_jobs(workspace, payload, stage):
             raise WorkspaceReportError("Workspace range is too large. Select a shorter date range.")
 
 
-def job_rows(workspace, start, end):
-    if not workspace.login(timeout=None):
-        raise WorkspaceReportError("Journey Manager Workspace sign-in failed.")
+def job_rows(workspace, start, end, *, cache_stages=False):
+    """Scan once, and reuse each validated detail batch on a later retry."""
+    from cache_manager import get_cached_item, set_cached_item
+
+    prefix = ("Manual Review Workspace stage v1", str(workspace.base_url),
+              str(getattr(workspace, "username", "")), str(start), str(end))
+    logged_in = False
+
+    def ensure_login():
+        nonlocal logged_in
+        if not logged_in:
+            if not workspace.login(timeout=None):
+                raise WorkspaceReportError("Journey Manager Workspace sign-in failed.")
+            logged_in = True
 
     date_filter = {
         "operator": "and",
         "criteria": [f"timeCreated >= '{start}'", f"timeCreated < '{end}'"],
     }
     sorts = ["timeCreated asc", "jobRefNumber asc"]
-    summaries = query_jobs(workspace, {
-        "attributes": ["jobRefNumber", "steps"],
-        "filters": [date_filter],
-        "sorts": sorts,
-        "fetchLimit": JOB_PAGE_SIZE,
-    }, "job history scan")
+    scan_key = (*prefix, "references")
+    references = get_cached_item(*scan_key) if cache_stages else None
+    if not isinstance(references, list):
+        ensure_login()
+        summaries = query_jobs(workspace, {
+            "attributes": ["jobRefNumber", "steps"],
+            "filters": [date_filter],
+            "sorts": sorts,
+            "fetchLimit": JOB_PAGE_SIZE,
+        }, "job history scan")
+        found = {}
+        for job in summaries:
+            if not any(normalized(step.get("name")) in REVIEW_STEPS for step in job.get("steps") or []):
+                continue
+            reference = job.get("jobRefNumber")
+            if not isinstance(reference, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", reference):
+                raise WorkspaceReportError("Journey Manager returned an invalid review job reference.")
+            found[reference] = None
+        references = list(found)
+        if cache_stages:
+            set_cached_item(references, *scan_key)
+    if cache_stages:
+        print(f"Manual Review {start}: {len(references)} review job references", flush=True)
 
-    references = {}
-    for job in summaries:
-        if not any(normalized(step.get("name")) in REVIEW_STEPS for step in job.get("steps") or []):
-            continue
-        reference = job.get("jobRefNumber")
-        if not isinstance(reference, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", reference):
-            raise WorkspaceReportError("Journey Manager returned an invalid review job reference.")
-        references[reference] = None
-
-    references = list(references)
     for offset in range(0, len(references), DETAIL_BATCH_SIZE):
         batch = references[offset:offset + DETAIL_BATCH_SIZE]
-        reference_list = ", ".join(f"'{reference}'" for reference in batch)
-        details = list(query_jobs(workspace, {
-            "attributes": [
-                "jobKey", "jobRefNumber", "status", "timeFinished", "timeCreated",
-                "steps", "comments", "properties", "txns", "txns.comments", "txns.properties",
-            ],
-            "filters": [
-                date_filter,
-                {"operator": "and", "criteria": [f"jobRefNumber IN ({reference_list})"]},
-            ],
-            "sorts": sorts,
-            "fetchLimit": DETAIL_BATCH_SIZE,
-        }, "review detail query"))
-        if {job.get("jobRefNumber") for job in details} != set(batch):
-            raise WorkspaceReportError("Journey Manager returned incomplete review details. Rerun the report.")
+        key = (*prefix, "details", tuple(batch))
+        details = get_cached_item(*key) if cache_stages else None
+        if not isinstance(details, list) or {job.get("jobRefNumber") for job in details} != set(batch):
+            ensure_login()
+            reference_list = ", ".join(f"'{reference}'" for reference in batch)
+            details = list(query_jobs(workspace, {
+                "attributes": [
+                    "jobKey", "jobRefNumber", "status", "timeFinished", "timeCreated",
+                    "steps", "comments", "properties", "txns", "txns.comments", "txns.properties",
+                ],
+                "filters": [
+                    date_filter,
+                    {"operator": "and", "criteria": [f"jobRefNumber IN ({reference_list})"]},
+                ],
+                "sorts": sorts,
+                "fetchLimit": DETAIL_BATCH_SIZE,
+            }, "review detail query"))
+            if {job.get("jobRefNumber") for job in details} != set(batch):
+                raise WorkspaceReportError("Journey Manager returned incomplete review details. Rerun the report.")
+            if cache_stages:
+                set_cached_item(details, *key)
         yield from details
 
 
@@ -472,6 +496,7 @@ def no_store(response):
 
 @manual_review_api.get("/reports/manual-review")
 def manual_review():
+    print("Manual Review request received", flush=True)
     msal = request.headers.get("X-MSAL-ID-Token", "").strip()
     if msal:
         authorized = verify_microsoft_token(msal) is not None
@@ -479,6 +504,7 @@ def manual_review():
         identity = verify_token(request.headers.get("Authorization")) or {}
         authorized = identity.get("role") in all_groups
     if not authorized:
+        current_app.logger.warning("Manual Review request rejected: authentication failed")
         return unauthorized()
 
     try:
@@ -491,6 +517,7 @@ def manual_review():
         return jsonify(error="Select an application creation date range of 1 to 31 days."), 400
 
     merge_metadata = request.args.get("daily_batch") == "true"
+    print(f"Manual Review {start} through {end}: authorized", flush=True)
     if start == end:
         return cached_review_day(start, merge_metadata)
     return load_review_report(start, end_exclusive, merge_metadata)
@@ -539,14 +566,16 @@ def cached_review_day(day, merge_metadata, *, retry_archive=False):
         payload = get_cached_item(*key)
         if (isinstance(payload, dict) and (not retry_archive or payload.get("archive_saved") is True)
                 and isinstance(payload.get("rows"), list) and not payload.get("incomplete")
-                and not payload.get("channel_lookup_failed")):
+                and (not retry_archive or not payload.get("channel_lookup_failed"))):
             return payload
         return None
 
     payload = cached_payload()
     if payload is not None:
+        print(f"Manual Review {day}: report cache HIT ({len(payload['rows'])} rows)", flush=True)
         return review_day_response(payload, merge_metadata)
 
+    print(f"Manual Review {day}: report cache MISS (waiting for date lock)", flush=True)
     # A cache miss for this day has at most one active loader per process.
     # Do not supersede a slow Workspace request and start a duplicate scan.
     lock = _DAILY_CACHE_LOCKS[hash(key) % len(_DAILY_CACHE_LOCKS)]
@@ -554,16 +583,20 @@ def cached_review_day(day, merge_metadata, *, retry_archive=False):
     try:
         payload = cached_payload()
         if payload is not None:
+            print(f"Manual Review {day}: report cache HIT after wait", flush=True)
             return review_day_response(payload, merge_metadata)
 
         response = load_review_report(day, day + timedelta(days=1), True)
         if isinstance(response, tuple) or response.status_code != 200:
+            status = response[1] if isinstance(response, tuple) else response.status_code
+            current_app.logger.warning("Manual Review %s failed (HTTP %s)", day, status)
             return response
         payload = response.get_json()
         # Complete report rows are useful even when the independent archive write failed.
         # Explicit cache-generator reruns retry persistence using cached Workspace jobs.
-        if not payload.get("incomplete") and not payload.get("channel_lookup_failed") and isinstance(payload.get("rows"), list):
+        if not payload.get("incomplete") and isinstance(payload.get("rows"), list):
             set_cached_item(payload, *key)
+        print(f"Manual Review {day}: returning {len(payload.get('rows', []))} rows; incomplete={bool(payload.get('incomplete'))}", flush=True)
         return review_day_response(payload, merge_metadata)
     finally:
         lock.release()
@@ -575,8 +608,10 @@ def cached_live_review_jobs(workspace, start, end):
            start.isoformat(), end.isoformat())
     cached = get_cached_item(*key)
     if isinstance(cached, list):
+        print(f"Manual Review {start}: Workspace cache HIT ({len(cached)} jobs)", flush=True)
         return cached
-    jobs = list(job_rows(workspace, start, end))
+    print(f"Manual Review {start}: Workspace cache MISS", flush=True)
+    jobs = list(job_rows(workspace, start, end, cache_stages=True))
     set_cached_item(jobs, *key)
     return jobs
 

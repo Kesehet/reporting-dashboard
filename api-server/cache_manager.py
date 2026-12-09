@@ -217,4 +217,4 @@ def cached_date_list(name, start, end):
     return cache_list
 
 
-clear_all_cache()
+# Cache reset belongs to serve.py startup, not module import.
