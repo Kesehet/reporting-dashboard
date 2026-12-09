@@ -133,7 +133,7 @@ def start_report_job(kind):
         return jsonify(error="Invalid report request"), 400
     try:
         day = date.fromisoformat(args.get("day", "")).isoformat()
-        if day != args.get("day"):
+        if day != args.get("day") or day == date.max.isoformat():
             raise ValueError
     except (ValueError, TypeError, OverflowError):
         return jsonify(error="Invalid report date"), 400
