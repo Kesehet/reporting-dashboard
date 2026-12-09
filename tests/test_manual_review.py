@@ -249,7 +249,7 @@ class ManualReviewReportTests(unittest.TestCase):
             cached_review_day(day, True)
             self.assertEqual(load.call_count, 3)
 
-    def test_daily_cache_does_not_store_errors_or_failed_archive_writes(self):
+    def test_daily_cache_keeps_complete_rows_and_generator_retries_archive(self):
         app = Flask(__name__)
         day = date(2026, 12, 1)
         with tempfile.TemporaryDirectory() as directory, app.app_context(), \
@@ -261,9 +261,11 @@ class ManualReviewReportTests(unittest.TestCase):
                 jsonify(rows=[], archive_saved=True),
             ]
             self.assertEqual(cached_review_day(day, True)[1], 502)
-            self.assertFalse(cached_review_day(day, True).get_json()["archive_saved"])
             self.assertEqual(list(Path(directory).glob("*.cache")), [])
-            self.assertTrue(cached_review_day(day, True).get_json()["archive_saved"])
+            self.assertFalse(cached_review_day(day, True).get_json()["archive_saved"])
+            self.assertFalse(cached_review_day(day, True).get_json()["archive_saved"])
+            self.assertEqual(load.call_count, 2)
+            self.assertTrue(cached_review_day(day, True, retry_archive=True).get_json()["archive_saved"])
             self.assertTrue(cached_review_day(day, True).get_json()["archive_saved"])
             self.assertEqual(load.call_count, 3)
 
@@ -301,3 +303,21 @@ class ManualReviewReportTests(unittest.TestCase):
             clear_all_cache()
             self.assertEqual(cached_live_review_jobs(workspace, day, day + timedelta(days=1)), jobs)
             self.assertEqual(fetch.call_count, 2)
+
+
+    def test_local_generator_endpoint_requires_key_and_returns_status_only(self):
+        from report_modules.manual_review import manual_review_api
+        app = Flask(__name__)
+        app.register_blueprint(manual_review_api)
+        url = "/internal/cache/manual-review?start_date=2026-12-01&end_date=2026-12-01"
+        with patch("report_modules.manual_review.request_identity", return_value={"role": "api_key"}), \
+                patch("report_modules.manual_review.cached_review_day",
+                      side_effect=lambda *args, **kwargs: jsonify(rows=[{"application_id": "C-A1"}], archive_saved=False)) as warm:
+            client = app.test_client()
+            self.assertEqual(client.post(url, environ_base={"REMOTE_ADDR": "192.0.2.1"}).status_code, 401)
+            response = client.post(url)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.get_json(), {"warmed": True, "incomplete": False, "archive_saved": False})
+            warm.assert_called_once_with(date(2026, 12, 1), True, retry_archive=True)
+        with patch("report_modules.manual_review.request_identity", return_value=None):
+            self.assertEqual(app.test_client().post(url).status_code, 401)
