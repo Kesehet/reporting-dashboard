@@ -321,3 +321,40 @@ class ManualReviewReportTests(unittest.TestCase):
             warm.assert_called_once_with(date(2026, 12, 1), True, retry_archive=True)
         with patch("report_modules.manual_review.request_identity", return_value=None):
             self.assertEqual(app.test_client().post(url).status_code, 401)
+
+
+    def test_permission_denied_stops_repeated_writes_without_losing_live_rows(self):
+        app = Flask(__name__)
+        day = datetime.now(timezone.utc).date()
+        jobs = [{"jobRefNumber": ref, "steps": [{
+            "name": "Manual Review", "status": "In Progress",
+            "timeCreated": day.isoformat() + "T00:00:00Z"
+        }]} for ref in ("C-A1", "C-A2")]
+        error = RuntimeError("42000", "The INSERT permission was denied. (229) (SQLExecDirectW)")
+        with app.app_context(), patch("DB.WorkspaceExtract"), patch("DB.SQLConn") as sql, \
+                patch("report_modules.workspace_archive.ensure_archive"), \
+                patch("report_modules.workspace_archive.save_snapshot", side_effect=error) as save, \
+                patch("report_modules.manual_review.cached_live_review_jobs", return_value=jobs), \
+                patch("report_modules.manual_review.channels_for", return_value={}):
+            result = load_review_report(day, day + timedelta(days=1), True).get_json()
+            self.assertEqual({row["application_id"] for row in result["rows"]}, {"C-A1", "C-A2"})
+            self.assertFalse(result["archive_saved"])
+            self.assertNotIn("incomplete", result)
+            save.assert_called_once()
+            sql.return_value.disconnect.assert_called_once()
+
+    def test_unexpected_archive_exception_does_not_fail_live_report(self):
+        app = Flask(__name__)
+        day = datetime.now(timezone.utc).date()
+        job = {"jobRefNumber": "C-A1", "steps": [{
+            "name": "Manual Review", "status": "In Progress",
+            "timeCreated": day.isoformat() + "T00:00:00Z"
+        }]}
+        with app.app_context(), patch("DB.WorkspaceExtract"), \
+                patch("report_modules.manual_review.cached_live_review_jobs", return_value=[job]), \
+                patch("report_modules.manual_review.persist_live_reviews", side_effect=RuntimeError("archive unavailable")), \
+                patch("report_modules.manual_review.channels_for", return_value={}):
+            response = load_review_report(day, day + timedelta(days=1), True)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.get_json()["rows"][0]["application_id"], "C-A1")
+            self.assertFalse(response.get_json()["archive_saved"])
