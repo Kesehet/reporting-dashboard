@@ -6,7 +6,7 @@ import { Button } from 'primereact/button';
 import '../../Styles/transactionLogger.css';
 import ChartCard from './ChartCard';
 import ReportLoadProgress from './ReportLoadProgress';
-import ChartDataService from '../../Services/ChartDataService';
+import { fetchReportDay } from '../../Services/reportJobService';
 import { loggerDays, combineLoggerDays, fetchLoggerDays } from '../transactionLoggerDays';
 import FNBDataTable from './FNBDataTable';
 import ApplicationTimeline from './ApplicationTimeline';
@@ -26,10 +26,9 @@ const DailyTransactionResults = ({ startDate, endDate, formCode }) => {
         if (!days || !requestedDays.length) return;
         const controller = new AbortController();
         setResult(previous => ({ ...previous, loading: true }));
-        fetchLoggerDays(requestedDays, day => new ChartDataService('Transaction Logger', {
-            start_date: day, end_date: day, form_code: formCode,
-            include_transaction_ids: 'true', allow_partial: 'true', showComma: 'false',
-        }).getChart({ throwOnError: true, signal: controller.signal }), (day, batch, error) => {
+        fetchLoggerDays(requestedDays, day => fetchReportDay('transactions', day, {
+            formCode, signal: controller.signal,
+        }), (day, batch, error) => {
             setResult(previous => {
                 const batches = new Map(previous.batches);
                 const failures = new Set(previous.failures);
