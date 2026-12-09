@@ -7,7 +7,7 @@ from threading import Lock
 from flask import Blueprint, current_app, jsonify, request
 from requests import RequestException, Timeout
 
-from authentication import unauthorized, verify_microsoft_token, verify_token
+from authentication import request_identity, unauthorized, verify_microsoft_token, verify_token
 from role_filter import all_groups
 from jm_endpoints import JM_RETENTION_DAYS
 
@@ -484,6 +484,28 @@ def manual_review():
     return load_review_report(start, end_exclusive, merge_metadata)
 
 
+@manual_review_api.post("/internal/cache/manual-review")
+def warm_manual_review_day():
+    """Local cache generator only; return status rather than report contents."""
+    from flask import g
+    if request.remote_addr not in ("127.0.0.1", "::1") or (request_identity() or {}).get("role") != "api_key":
+        return unauthorized()
+    g.usage_identity = "api_key"
+    try:
+        day = date.fromisoformat(request.args.get("start_date", ""))
+        if day != date.fromisoformat(request.args.get("end_date", "")):
+            raise ValueError
+    except (ValueError, OverflowError):
+        return jsonify(error="Select one date."), 400
+    response = cached_review_day(day, True, retry_archive=True)
+    if isinstance(response, tuple) or response.status_code != 200:
+        return jsonify(error="Manual Review cache generation failed."), 502
+    payload = response.get_json()
+    incomplete = bool(payload.get("incomplete") or payload.get("channel_lookup_failed"))
+    return jsonify(warmed=not incomplete, incomplete=incomplete,
+                   archive_saved=payload.get("archive_saved"))
+
+
 def review_day_response(payload, merge_metadata):
     if merge_metadata:
         return jsonify(payload)
@@ -495,15 +517,15 @@ def review_day_response(payload, merge_metadata):
     ]})
 
 
-def cached_review_day(day, merge_metadata):
+def cached_review_day(day, merge_metadata, *, retry_archive=False):
     """Reuse complete day responses in the standard, restart-cleared chart cache."""
     from cache_manager import get_cached_item, set_cached_item
 
-    key = ("Manual Review daily v1", day.isoformat())
+    key = ("Manual Review daily v2", day.isoformat())
 
     def cached_payload():
         payload = get_cached_item(*key)
-        if (isinstance(payload, dict) and payload.get("archive_saved") is True
+        if (isinstance(payload, dict) and (not retry_archive or payload.get("archive_saved") is True)
                 and isinstance(payload.get("rows"), list) and not payload.get("incomplete")
                 and not payload.get("channel_lookup_failed")):
             return payload
@@ -526,9 +548,9 @@ def cached_review_day(day, merge_metadata):
         if isinstance(response, tuple) or response.status_code != 200:
             return response
         payload = response.get_json()
-        # Never cache failures, partial days or unconfirmed archive writes.
-        # A valid empty day is cacheable too.
-        if payload.get("archive_saved") is True and not payload.get("incomplete") and not payload.get("channel_lookup_failed"):
+        # Complete report rows are useful even when the independent archive write failed.
+        # Explicit cache-generator reruns retry persistence using cached Workspace jobs.
+        if not payload.get("incomplete") and not payload.get("channel_lookup_failed") and isinstance(payload.get("rows"), list):
             set_cached_item(payload, *key)
         return review_day_response(payload, merge_metadata)
     finally:
