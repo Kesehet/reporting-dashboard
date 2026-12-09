@@ -51,3 +51,23 @@ class DefaultReportCacheTests(unittest.TestCase):
         self.assertTrue(all(p.startswith("/internal/cache/manual-review?") for p in paths[:7]))
         self.assertTrue(all(p.startswith("/charts/Transaction%20Logger?") for p in paths[7:14]))
         self.assertTrue(paths[-1].startswith("/charts/Other?"))
+
+
+    def test_default_warmup_submits_shared_job_and_polls_to_completion(self):
+        ident = "a" * 32
+        queued = Mock(status_code=200)
+        queued.json.return_value = {"status": "queued", "id": ident}
+        completed = Mock(status_code=200)
+        completed.json.return_value = {"status": "complete", "archive_saved": False}
+        path = "/internal/cache/manual-review?start_date=2026-12-09&end_date=2026-12-09"
+        headers = {"X-API-KEY": "test", "X-Usage-Source": "cache-generator"}
+        with patch("cache_gen.requests.request", side_effect=[queued, completed]) as request, \
+                patch("cache_gen.time.sleep") as sleep:
+            self.assertEqual(cache_gen.warm_request("POST", path, headers),
+                             "report cached; SQL archive not saved")
+        self.assertEqual(request.call_args_list[0].args,
+                         ("POST", cache_gen.BASE_URL + "/reports/jobs/manual-review"))
+        self.assertEqual(request.call_args_list[0].kwargs["json"]["day"], "2026-12-09")
+        self.assertEqual(request.call_args_list[1].args,
+                         ("GET", cache_gen.BASE_URL + "/reports/jobs/manual-review/" + ident))
+        sleep.assert_called_once_with(2)

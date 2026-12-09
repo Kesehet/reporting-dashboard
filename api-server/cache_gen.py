@@ -1,9 +1,10 @@
 """Warm default report dates before replaying the regular chart URL list."""
 import os
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
-from urllib.parse import urlencode
+from urllib.parse import urlencode, parse_qs, urlsplit
 import requests
 from dotenv import load_dotenv
 from metrics import update_metrics
@@ -45,6 +46,32 @@ def default_report_requests(today):
 def warm_request(method, path, headers):
     if not path.startswith("/") or path.startswith("//"):
         raise ValueError("Invalid local cache request path")
+    # Keep the default request inventory compatible with existing cache-generator
+    # tests and logs, but submit actual daily work through the shared job manager.
+    route = urlsplit(path)
+    if route.path in ("/internal/cache/manual-review", "/charts/Transaction%20Logger"):
+        params = parse_qs(route.query)
+        days = params.get("start_date", [])
+        ends = params.get("end_date", [])
+        if len(days) == 1 and days == ends:
+            kind = "manual-review" if route.path == "/internal/cache/manual-review" else "transactions"
+            job_url = BASE_URL + "/reports/jobs/" + kind
+            body = {"day": days[0], "form_code": params.get("form_code", ["fnb-consumer"])[0]}
+            response = requests.request("POST", job_url, headers=headers, json=body,
+                                        timeout=None, allow_redirects=False)
+            while True:
+                if not 200 <= response.status_code < 300:
+                    raise RuntimeError("HTTP " + str(response.status_code))
+                job = response.json()
+                status = job.get("status")
+                if status == "complete":
+                    return ("report cached; SQL archive not saved"
+                            if job.get("archive_saved") is False else "cached")
+                if status not in ("queued", "running") or not re.fullmatch(r"[0-9a-f]{32}", str(job.get("id", ""))):
+                    raise ValueError("Report job failed or returned incomplete data")
+                time.sleep(2)
+                response = requests.request("GET", job_url + "/" + job["id"], headers=headers,
+                                            timeout=None, allow_redirects=False)
     response = requests.request(method, BASE_URL + path, headers=headers, timeout=None,
                                 allow_redirects=False)
     if not 200 <= response.status_code < 300:

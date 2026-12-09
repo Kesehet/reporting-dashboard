@@ -44,3 +44,10 @@ This document captures the expectations for contributors working in this reposit
 - `api-server/report_modules/` houses specialized logic (BOR, abandonment, monthly reports, etc.). When implementing complex chart logic, consider delegating to a helper function inside this package rather than inflating `charts.py` further.
 
 Keep this guide updated whenever you add new architectural patterns or conventions.
+
+## Progressive daily reports
+
+- `report_modules/report_job_api.py` and `report_modules/report_jobs.py` provide a shared, bounded in-process job queue for the Transaction Logger and Manual Review. The browser and cache generator submit the same daily keys and poll via the existing API. They must not issue independent long-running JM requests for the same job.
+- Preserve the existing session authorization rules and local API-key-only Manual Review warmup behavior. Cache-generator job responses contain status only. Report rows and job state are not public.
+- Complete daily results reuse `.cache_requests`; incomplete results remain available for display but must not be cached as complete. Browser cancellation stops polling, not backend work. Backend restart resets job state and the normal daily cache.
+- Keep exact tracking-code lookups and legacy report routes compatible. The worker pool bounds concurrent JM day loads; do not add unbounded parallel fetching or new network ports.
