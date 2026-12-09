@@ -21,9 +21,9 @@ class ExactTransactionSearchTests(unittest.TestCase):
         intervals.assert_not_called()
         client.make_request.assert_called_once_with(
             "/txnquery/listValues", data={"withFormXml": "false", "setTrackingCode": "C-OLD", "setFetchLimit": "1"},
-            retries=3, delay=2, use_cache=False)
+            retries=3, delay=2)
 
-    def test_exact_details_use_live_requests(self):
+    def test_exact_details_allow_daily_cache(self):
         client = Mock()
         client.make_request.side_effect = [
             [{"id": 1, "trackingCode": "B-OLD", "formName": "Other Form", "formStatus": "Completed"}],
@@ -32,7 +32,7 @@ class ExactTransactionSearchTests(unittest.TestCase):
         rows = FluentAPITransactionSearch(client).search_txn("B-OLD", None, None, "fnb-consumer", False, False)
         self.assertEqual(rows[0]["Form Name"], "Other Form")
         self.assertEqual(rows[0]["tracking_code"], "B-OLD")
-        self.assertTrue(all(call.kwargs.get("use_cache") is False for call in client.make_request.call_args_list))
+        self.assertTrue(all(call.kwargs.get("use_cache", True) for call in client.make_request.call_args_list))
 
     def test_recent_browse_keeps_form_date_filters(self):
         client = Mock()
@@ -74,14 +74,14 @@ class ExactTransactionSearchTests(unittest.TestCase):
             self.assertEqual(call.kwargs["data"]["setEndDate"], "2026-11-01T23:59:59 MDT")
             self.assertTrue(call.kwargs.get("use_cache", True))
 
-    def test_jm_cache_reuses_success_and_does_not_cache_invalid_list_response(self):
+    def test_daily_cache_reuses_success_and_does_not_cache_invalid_list_response(self):
         client = FluentAPIBase("https://example.test/fluentapi", username="test", password="test")
         client.session = Mock()
         bad = Mock(text='{"error":"unavailable"}')
         good = Mock(text='[{"id":1}]')
         client.session.post.side_effect = [bad, good]
         original = os.getcwd()
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory() as directory, patch('cache_manager.CACHE_DIR', directory):
             try:
                 os.chdir(directory)
                 payload = {"setStartDate": "2026-11-01T00:00:00 MDT"}
@@ -90,8 +90,8 @@ class ExactTransactionSearchTests(unittest.TestCase):
                     sleep.assert_called_once_with(2)
                 self.assertEqual(client.make_request("/txnquery/listValues", payload), [{"id": 1}])
                 self.assertEqual(client.session.post.call_count, 2)
-                self.assertEqual(len(list(Path("jm_cache").glob("*.json"))), 1)
-                self.assertEqual(len(list(Path("jm_cache").glob(".jm-cache-*"))), 0)
+                self.assertEqual(len(list(Path(directory).glob("*.cache"))), 1)
+                self.assertEqual(len(list(Path(directory).glob(".chart-cache-*"))), 0)
             finally:
                 os.chdir(original)
 
@@ -102,7 +102,7 @@ class ExactTransactionSearchTests(unittest.TestCase):
             Mock(text='null'), Mock(text='[{"trackingCode":"C-INVALID"}]'), Mock(text='[]')
         ]
         original = os.getcwd()
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory() as directory, patch('cache_manager.CACHE_DIR', directory):
             try:
                 os.chdir(directory)
                 with patch("report_modules.search_txn.time.sleep") as sleep:
@@ -119,7 +119,7 @@ class ExactTransactionSearchTests(unittest.TestCase):
         client.session = Mock()
         client.session.post.return_value = Mock(text='{"error":"unavailable"}')
         original = os.getcwd()
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory() as directory, patch('cache_manager.CACHE_DIR', directory):
             try:
                 os.chdir(directory)
                 with patch("report_modules.search_txn.time.sleep"):
@@ -169,11 +169,22 @@ class ExactTransactionSearchTests(unittest.TestCase):
         self.assertTrue(result["incomplete"])
         self.assertEqual(result["rows"], [])
 
-    def test_day_budget_skips_further_network_requests(self):
-        from time import monotonic
+    def test_list_and_details_use_restart_cleared_cache_without_timeout(self):
+        from cache_manager import clear_all_cache
         client = FluentAPIBase("https://example.test", username="test", password="test")
-        client.deadline = monotonic() - 1
         client.session = Mock()
-        result = client.make_request("/txnquery/listValues", {}, use_cache=False)
-        self.assertIn("error", result)
-        client.session.post.assert_not_called()
+        client.session.post.return_value = Mock(text='[{"id":1}]')
+        client.session.get.return_value = Mock(text='{"submissionGroupNames":[]}')
+        with tempfile.TemporaryDirectory() as directory, patch("cache_manager.CACHE_DIR", directory):
+            for _ in range(2):
+                self.assertEqual(client.make_request("/txnquery/listValues", {}), [{"id": 1}])
+                self.assertEqual(client.make_request("/transactions/v1/1", {}, method="GET"),
+                                 {"submissionGroupNames": []})
+            self.assertEqual(client.session.post.call_count, 1)
+            self.assertEqual(client.session.get.call_count, 1)
+            self.assertIsNone(client.session.post.call_args.kwargs["timeout"])
+            self.assertIsNone(client.session.get.call_args.kwargs["timeout"])
+            self.assertEqual(len(list(Path(directory).glob("*.cache"))), 2)
+            clear_all_cache()
+            client.make_request("/txnquery/listValues", {})
+            self.assertEqual(client.session.post.call_count, 2)
