@@ -70,7 +70,18 @@ const DailyTransactionResults = ({ startDate, endDate, formCode }) => {
     </>;
 };
 
-const TransactionLogger = ({ dates, requestedTransactions = [] }) => {
+function localDate(date) {
+    return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+}
+
+const TransactionLogger = ({ requestedTransactions = [] }) => {
+    const [dateRange, setDateRange] = useState(() => {
+        const today = new Date();
+        const start = new Date(today);
+        start.setDate(start.getDate() - 6);
+        return { start: localDate(start), end: localDate(today) };
+    });
+    const [draftDates, setDraftDates] = useState(dateRange);
     const [view, setView] = useState(() => (requestedTransactions || []).length
         ? 'transactions'
         : readSavedTab('reporting-dashboard.transaction-logger.active-tab', ['transactions', 'manual-review'], 'manual-review'));
@@ -112,8 +123,7 @@ const TransactionLogger = ({ dates, requestedTransactions = [] }) => {
         []
     );
 
-    const startDate = dates?.[0]?.toISOString().split('T')[0] ?? localStorage.getItem('start_date');
-    const endDate = dates?.[1]?.toISOString().split('T')[0] ?? localStorage.getItem('end_date');
+    const { start: startDate, end: endDate } = dateRange;
     const exactSearch = requestedTransactionFilter.length > 0;
     const tableParams = exactSearch
         ? { tracking_codes: requestedTransactionFilter.join(',') }
@@ -122,6 +132,7 @@ const TransactionLogger = ({ dates, requestedTransactions = [] }) => {
     function loadTransactions(event) {
         event.preventDefault();
         const codes = [...new Set(requestedTxnInput.split(',').map(code => code.trim()).filter(Boolean))];
+        if (!codes.length) setDateRange(draftDates);
         setRequestedTransactionFilter(codes);
     }
 
@@ -160,6 +171,16 @@ const TransactionLogger = ({ dates, requestedTransactions = [] }) => {
                                 options={formCodeOptions} onChange={event => {
                                     setSelectedFormCode(event.value);
                                 }} disabled={exactSearch || Boolean(requestedTxnInput.trim())} />
+                        </label>
+                        <label>Created from
+                            <input type="date" required value={draftDates.start} max={draftDates.end}
+                                disabled={Boolean(requestedTxnInput.trim())}
+                                onChange={event => setDraftDates(previous => ({ ...previous, start: event.target.value }))} />
+                        </label>
+                        <label>Created through
+                            <input type="date" required value={draftDates.end} min={draftDates.start}
+                                disabled={Boolean(requestedTxnInput.trim())}
+                                onChange={event => setDraftDates(previous => ({ ...previous, end: event.target.value }))} />
                         </label>
                         <Button type="submit" label="Load transactions" icon="pi pi-search" />
                     </form>
