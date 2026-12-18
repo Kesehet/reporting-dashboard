@@ -761,7 +761,7 @@ if __name__ == "__main__":
     f2.close()
 
     
-    # Opt-in management route; reuse verified admin authentication.
+    # Management route; reuse verified admin authentication.
     from helper.shutdown_control import install_shutdown_route
     install_shutdown_route(app)
 

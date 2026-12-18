@@ -1,4 +1,4 @@
-"""Opt-in HTTP shutdown for the process hosting serve.py.
+"""Administrator HTTP shutdown for the process hosting serve.py.
 
 This management endpoint is intentionally not a dashboard navigation item.
 It never accepts chart API keys, unsigned SSO headers or URL credentials.
@@ -55,8 +55,6 @@ def _schedule_stop():
 
 
 def install_shutdown_route(app, schedule_stop=None):
-    if (get_env_value("REPORTING_ENABLE_SHUTDOWN_API") or "").lower() not in ("1", "true", "yes"):
-        return
     schedule = schedule_stop or _schedule_stop
     lock = threading.Lock()
     requested = False

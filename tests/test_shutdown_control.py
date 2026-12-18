@@ -15,7 +15,6 @@ class ShutdownControlTests(unittest.TestCase):
         self.app = Flask(__name__)
         self.schedule = Mock()
         self.environment = patch.dict(os.environ, {
-            "REPORTING_ENABLE_SHUTDOWN_API": "true",
             "REPORTING_SHUTDOWN_ADMIN_OIDS": "operator-oid",
         })
         self.environment.start()
@@ -26,11 +25,21 @@ class ShutdownControlTests(unittest.TestCase):
         shutdown_control.install_shutdown_route(self.app, self.schedule)
         self.client = self.app.test_client()
 
-    def test_disabled_route_does_not_exist(self):
-        app = Flask(__name__)
-        with patch.dict(os.environ, {"REPORTING_ENABLE_SHUTDOWN_API": "false"}):
-            shutdown_control.install_shutdown_route(app, self.schedule)
-        self.assertEqual(app.test_client().get("/internal/shutdown").status_code, 404)
+    def test_route_is_available_without_enable_flag(self):
+        self.ldap.return_value = {"role": "grp_SSO_DIS_ITBSReportAdmin"}
+        for old_value in (None, "false"):
+            with self.subTest(old_enable_flag=old_value), patch.dict(os.environ):
+                if old_value is None:
+                    os.environ.pop("REPORTING_ENABLE_SHUTDOWN_API", None)
+                else:
+                    os.environ["REPORTING_ENABLE_SHUTDOWN_API"] = old_value
+                app = Flask(__name__)
+                schedule = Mock()
+                shutdown_control.install_shutdown_route(app, schedule)
+                response = app.test_client().get("/internal/shutdown", headers={"Authorization": "Bearer verified"})
+                self.assertEqual(response.status_code, 204)
+                self.assertEqual(response.data, b"")
+                schedule.assert_called_once_with()
 
     def test_no_login_or_shared_chart_key_cannot_stop_server(self):
         for headers in ({}, {"X-API-KEY": "existing-chart-key"},
