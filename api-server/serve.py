@@ -699,7 +699,7 @@ if __name__ == "__main__":
 
         required_modules = (
             "DB", "authentication", "charts", "csvLoader", "decrypt_tools",
-            "helper.crypto_rotation", "report_modules.oppiq", "report_modules.manual_review_reconcile", "report_modules.report_job_api", "usage_analytics", "sqlite3",
+            "helper.crypto_rotation", "helper.shutdown_control", "report_modules.oppiq", "report_modules.manual_review_reconcile", "report_modules.report_job_api", "usage_analytics", "sqlite3",
             "flask", "flask_cors", "waitress", "pyodbc",
             "pandas", "openpyxl", "Crypto", "cryptography", "jwt", "ldap3", "typing_extensions",
         )
@@ -761,6 +761,10 @@ if __name__ == "__main__":
     f2.close()
 
     
+    # Opt-in management route; reuse verified admin authentication.
+    from helper.shutdown_control import install_shutdown_route
+    install_shutdown_route(app)
+
     # REACT_APP_DEBUG configures the frontend; never let it enable an exposed
     # Flask development debugger in the production API.
     if os.environ.get("REPORTING_DASHBOARD_ENV", "").lower() == "development":
