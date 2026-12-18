@@ -65,3 +65,15 @@ test('navigation IDs match the report opened by each command', () => {
     expect(items.find(item => item.label === 'Analytics').pageId).toBe('Graphs');
     expect(items.find(item => item.label === 'In_Branch Originated Report').pageId).toBe('BOR');
 });
+
+
+test('Post Processing and CSV Loader Reports belong to Administration and open their original pages', () => {
+    const { items, setPage } = createMenu();
+    for (const page of ['Post Processing', 'CSV Loader Reports']) {
+        const matching = items.filter(item => item.pageId === page);
+        expect(matching).toHaveLength(1);
+        expect(matching[0].section).toBe('Administration');
+        matching[0].command();
+        expect(setPage).toHaveBeenLastCalledWith(page);
+    }
+});

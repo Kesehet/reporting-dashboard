@@ -108,18 +108,6 @@ const ReportHeaderComponent = ( dates, setDates, CorBFilter, setCorBFilter, setP
                     section: "Reports",
                 },
                 {
-                    label: 'Post Processing',
-                    icon: 'pi pi-cog',
-                    pageId: 'Post Processing',
-                    section: 'Reports',
-                },
-                {
-                    label: 'CSV Loader Reports',
-                    icon: 'pi pi-file-excel',
-                    pageId: 'CSV Loader Reports',
-                    section: "Reports",
-                },
-                {
                     label: 'Analytics',
                     icon: 'pi pi-chart-line',
                     pageId: 'Graphs',
@@ -186,6 +174,18 @@ const ReportHeaderComponent = ( dates, setDates, CorBFilter, setCorBFilter, setP
                     section: "Customer & Product Reports",
                 },
         
+                {
+                    label: 'Post Processing',
+                    icon: 'pi pi-cog',
+                    pageId: 'Post Processing',
+                    section: 'Administration',
+                },
+                {
+                    label: 'CSV Loader Reports',
+                    icon: 'pi pi-file-excel',
+                    pageId: 'CSV Loader Reports',
+                    section: 'Administration',
+                },
                 {
                     label: 'Usage Report',
                     icon: 'pi pi-chart-bar',
