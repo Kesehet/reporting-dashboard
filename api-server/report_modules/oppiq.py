@@ -20,14 +20,19 @@ CSV_FILENAME = "OPPIQ_Report.csv"
 
 HEADERS = [
     "Banker_Name",
+    "Banker_UserID",
     "Lead_Assigned_By",
+    "Manager_UserID",
     "Customer_Name",
     "BRANCHID",
+    "Branch_Name",
     "CLIENTID",
     "LEADID",
     "PRODUCT_NAME",
     "Lead_Assigned_On",
     "Lead_Status",
+    "NOTETEXT",
+    "Appointment Scheduled on",
 ]
 
 PREFIX = """
@@ -40,18 +45,65 @@ PREFIX = """
         ROW_NUMBER() OVER
         (
             PARTITION BY ls.LEADID
-            ORDER BY ls.LASTUPDATEDATE DESC,
-                     ls.LEADSTATUSID DESC
+            ORDER BY
+                ls.LASTUPDATEDATE DESC,
+                ls.LEADSTATUSID DESC
         ) AS RN
     FROM OppDeux.dbo.LEAD_STATUS ls
+),
+LatestLeadAssignment AS
+(
+    SELECT
+        a.LEADID,
+        a.ASSIGNEDTOUSERID,
+        a.ASSIGNEDBYUSERID,
+        a.LASTUPDATEDATE,
+        ROW_NUMBER() OVER
+        (
+            PARTITION BY a.LEADID
+            ORDER BY a.LASTUPDATEDATE DESC
+        ) AS RN
+    FROM OppDeux.dbo.LEAD_ASSIGNMENT a
+    WHERE a.ACTIVEFLAG = 1
+),
+LatestLeadNote AS
+(
+    SELECT
+        g.LEADID,
+        g.NOTETEXT,
+        ROW_NUMBER() OVER
+        (
+            PARTITION BY g.LEADID
+            ORDER BY g.LASTUPDATEDATE DESC
+        ) AS RN
+    FROM OppDeux.dbo.LEAD_NOTE g
+),
+LatestAppointmentNote AS
+(
+    SELECT
+        g.LEADID,
+        g.NOTETEXT,
+        g.LASTUPDATEDATE,
+        ROW_NUMBER() OVER
+        (
+            PARTITION BY g.LEADID
+            ORDER BY g.LASTUPDATEDATE DESC
+        ) AS RN
+    FROM OppDeux.dbo.LEAD_NOTE g
+    WHERE
+        g.NOTETEXT LIKE 'System Callback=%'
+        OR g.NOTETEXT LIKE 'System Appointment=%'
 )
 """
 
 FIELDS = """
     b.FULLNAME AS Banker_Name,
+    b.networkid AS Banker_UserID,
     f.FULLNAME AS Lead_Assigned_By,
+    f.networkid AS Manager_UserID,
     e.FULLNAME AS Customer_Name,
     l.BRANCHID,
+    c.branchname AS Branch_Name,
     e.CLIENTID,
     l.LEADID,
     d.PRODUCT_NAME,
@@ -59,28 +111,65 @@ FIELDS = """
     CASE
         WHEN a.LEADID IS NULL THEN 'UnAssigned'
         ELSE x.STATUSLABEL
-    END AS Lead_Status
+    END AS Lead_Status,
+    g.NOTETEXT,
+    -- Appointment Scheduled On
+    -- Populate only for Appointment Made or Callback status
+    CASE
+        WHEN a.LEADID IS NOT NULL
+             AND x.STATUSLABEL IN ('Appointment Made', 'Callback')
+        THEN
+            CASE
+                WHEN an.NOTETEXT LIKE 'System Callback=%'
+                THEN
+                    SUBSTRING(
+                        an.NOTETEXT,
+                        LEN('System Callback=') + 1,
+                        10
+                    )
+                WHEN an.NOTETEXT LIKE 'System Appointment=%'
+                THEN
+                    SUBSTRING(
+                        an.NOTETEXT,
+                        LEN('System Appointment=') + 1,
+                        10
+                    )
+                ELSE NULL
+            END
+        ELSE NULL
+    END AS [Appointment Scheduled on]
 """
 
 SOURCE = """
 FROM OppDeux.dbo.LEAD l
-LEFT JOIN OppDeux.dbo.LEAD_ASSIGNMENT a
+LEFT JOIN LatestLeadAssignment a
     ON l.LEADID = a.LEADID
-   AND a.ACTIVEFLAG = 1
+    AND a.RN = 1
 LEFT JOIN OppDeux.dbo.APPLUSER b
     ON a.ASSIGNEDTOUSERID = b.USERID
+LEFT JOIN OppDeux.dbo.BRANCH c
+    ON l.BRANCHID = c.BRANCHID
 LEFT JOIN OppDeux.dbo.APPLUSER f
     ON a.ASSIGNEDBYUSERID = f.USERID
 LEFT JOIN OppDeux.dbo.PRODUCT_CATALOG d
     ON l.PRODUCTID = d.PRODUCT_ID
 LEFT JOIN OppDeux.dbo.CLIENT e
     ON l.CLIENTID = e.CLIENTID
+LEFT JOIN LatestLeadNote g
+    ON l.LEADID = g.LEADID
+    AND g.RN = 1
+LEFT JOIN LatestAppointmentNote an
+    ON l.LEADID = an.LEADID
+    AND an.RN = 1
 LEFT JOIN LatestLeadStatus lls
     ON l.LEADID = lls.LEADID
-   AND lls.RN = 1
+    AND lls.RN = 1
 LEFT JOIN OppDeux.dbo.LEAD_STATUS_CODE_XREF x
     ON lls.TOSTATUSID = x.STATUSID
-WHERE l.PRIORITYSCORE > 399
+WHERE
+    l.PRIORITYSCORE > 399
+    AND e.FNBEMPLOYEE = 0
+    AND e.DONOTCONTACT = 0
 """
 
 ORDERING = """

@@ -13,8 +13,8 @@ describe('OppiqReportTab', () => {
     beforeEach(() => {
         jest.clearAllMocks();
         getOppiqReport.mockResolvedValue({
-            headers: ['Banker_Name', 'Customer_Name', 'Lead_Status'],
-            rows: [['Banker One', 'Customer One', 'Open']],
+            headers: ['Banker_Name', 'Banker_UserID', 'Manager_UserID', 'Customer_Name', 'Branch_Name', 'Lead_Status', 'NOTETEXT', 'Appointment Scheduled on'],
+            rows: [['Banker One', 'banker1', 'manager1', 'Customer One', 'Branch One', 'Appointment Made', 'Latest note', '2026-11-25']],
             total: 1,
         });
         downloadOppiqReport.mockResolvedValue();
@@ -25,6 +25,12 @@ describe('OppiqReportTab', () => {
         expect(await screen.findByText('Banker One')).toBeInTheDocument();
         expect(screen.getByText('Customer One')).toBeInTheDocument();
         expect(screen.getByText('Lead Status')).toBeInTheDocument();
+        expect(screen.getByText('Banker User ID')).toBeInTheDocument();
+        expect(screen.getByText('Manager User ID')).toBeInTheDocument();
+        expect(screen.getByText('Branch Name')).toBeInTheDocument();
+        expect(screen.getByText('Note Text')).toBeInTheDocument();
+        expect(screen.getByText('Appointment Scheduled On')).toBeInTheDocument();
+        expect(screen.getByText('2026-11-25')).toBeInTheDocument();
         expect(getOppiqReport).toHaveBeenCalledWith(1, 50, expect.anything());
     });
 

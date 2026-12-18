@@ -6,14 +6,19 @@ import { downloadOppiqReport, getOppiqReport } from '../Services/OppiqReportServ
 
 const COLUMN_LABELS = {
     Banker_Name: 'Banker Name',
+    Banker_UserID: 'Banker User ID',
     Lead_Assigned_By: 'Lead Assigned By',
+    Manager_UserID: 'Manager User ID',
     Customer_Name: 'Customer Name',
     BRANCHID: 'Branch ID',
+    Branch_Name: 'Branch Name',
     CLIENTID: 'Client ID',
     LEADID: 'Lead ID',
     PRODUCT_NAME: 'Product Name',
     Lead_Assigned_On: 'Lead Assigned On',
     Lead_Status: 'Lead Status',
+    NOTETEXT: 'Note Text',
+    'Appointment Scheduled on': 'Appointment Scheduled On',
 };
 
 export default function OppiqReportTab() {

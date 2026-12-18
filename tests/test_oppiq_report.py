@@ -1,7 +1,9 @@
+import csv
 import sys
 import tempfile
 import unittest
 from datetime import datetime
+from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
@@ -27,8 +29,9 @@ class FakeCursor:
     def fetchall(self):
         return [
             (
-                2, "Banker 1", "Manager 1", "Customer 1",
-                10, 20, 30, "Product 1", datetime(2026, 11, 19, 10, 0), "Open",
+                2, "Banker 1", "banker1", "Manager 1", "manager1", "Customer 1",
+                10, "Branch 1", 20, 30, "Product 1", datetime(2026, 11, 19, 10, 0),
+                "Appointment Made", "Latest note", "2026-11-25",
             ),
         ]
 
@@ -37,8 +40,8 @@ class FakeCursor:
             return []
         self.batch_index += 1
         return [
-            ("=HYPERLINK(1)", "Manager, A", "Customer 1", 10, 20, 30, "Product 1", datetime(2026, 11, 19, 10, 0), "Open"),
-            ("Banker 2", "Manager 2", "Customer 2", 11, 21, 31, "Product 2", None, "UnAssigned"),
+            ("=HYPERLINK(1)", "banker1", "Manager, A", "manager1", "Customer 1", 10, "Branch 1", 20, 30, "Product 1", datetime(2026, 11, 19, 10, 0), "Appointment Made", "Latest note", "2026-11-25"),
+            (None, None, None, None, "Customer 2", 11, "Branch 2", 21, 31, "Product 2", None, "UnAssigned", None, None),
         ]
 
     def close(self):
@@ -85,6 +88,15 @@ class OppiqReportTests(unittest.TestCase):
     def test_query_retains_requested_joins_and_priority_threshold(self):
         self.assertIn("OppDeux.dbo.LEAD_STATUS", oppiq.PAGED_QUERY)
         self.assertIn("a.ACTIVEFLAG = 1", oppiq.PAGED_QUERY)
+        for query in (oppiq.PAGED_QUERY, oppiq.EXPORT_QUERY):
+            for fragment in (
+                "LatestLeadAssignment", "LatestLeadNote", "LatestAppointmentNote",
+                "a.RN = 1", "g.RN = 1", "an.RN = 1", "OppDeux.dbo.BRANCH",
+                "e.FNBEMPLOYEE = 0", "e.DONOTCONTACT = 0", "System Callback=%",
+                "System Appointment=%", "Appointment Made", "[Appointment Scheduled on]",
+            ):
+                self.assertIn(fragment, query)
+        self.assertNotIn("OFFSET", oppiq.EXPORT_QUERY)
         self.assertIn("l.PRIORITYSCORE > 399", oppiq.PAGED_QUERY)
         self.assertIn("ls.LEADSTATUSID DESC", oppiq.PAGED_QUERY)
         self.assertIn("OFFSET ? ROWS FETCH NEXT ? ROWS ONLY", oppiq.PAGED_QUERY)
@@ -95,7 +107,20 @@ class OppiqReportTests(unittest.TestCase):
         self.assertEqual(response.json["total"], 2)
         self.assertEqual(response.json["headers"], oppiq.HEADERS)
         self.assertEqual(response.json["rows"][0][0], "Banker 1")
-        self.assertEqual(response.json["rows"][0][7], "2026-11-19 10:00:00")
+        self.assertEqual(response.json["headers"], [
+            "Banker_Name", "Banker_UserID", "Lead_Assigned_By", "Manager_UserID",
+            "Customer_Name", "BRANCHID", "Branch_Name", "CLIENTID", "LEADID",
+            "PRODUCT_NAME", "Lead_Assigned_On", "Lead_Status", "NOTETEXT",
+            "Appointment Scheduled on",
+        ])
+        row = dict(zip(response.json["headers"], response.json["rows"][0]))
+        self.assertEqual(len(response.json["rows"][0]), len(oppiq.HEADERS))
+        self.assertEqual(row["Banker_UserID"], "banker1")
+        self.assertEqual(row["Manager_UserID"], "manager1")
+        self.assertEqual(row["Branch_Name"], "Branch 1")
+        self.assertEqual(row["Lead_Assigned_On"], "2026-11-19 10:00:00")
+        self.assertEqual(row["NOTETEXT"], "Latest note")
+        self.assertEqual(row["Appointment Scheduled on"], "2026-11-25")
         instance = FakeSql.instances[0]
         self.assertEqual(instance.kind, "OPPIQ")
         self.assertEqual(instance.connection.instance.parameters, (25, 25))
@@ -118,6 +143,10 @@ class OppiqReportTests(unittest.TestCase):
         self.assertIn('"Manager, A"', data)
         self.assertIn("UnAssigned", data)
         self.assertEqual(len(data.splitlines()), 3)
+        parsed = list(csv.DictReader(StringIO(data.lstrip("\ufeff"))))
+        self.assertEqual(list(parsed[0]), oppiq.HEADERS)
+        self.assertEqual(parsed[0]["Appointment Scheduled on"], "2026-11-25")
+        self.assertEqual(parsed[1]["Appointment Scheduled on"], "")
         instance = FakeSql.instances[0]
         self.assertEqual(instance.connection.instance.query, oppiq.EXPORT_QUERY)
         self.assertTrue(instance.closed)
@@ -136,6 +165,10 @@ class OppiqReportTests(unittest.TestCase):
             self.assertTrue(content.startswith("Banker_Name,"))
             self.assertIn("'=HYPERLINK(1)", content)
             self.assertNotIn("previous data", content)
+            parsed = list(csv.DictReader(StringIO(content)))
+            self.assertEqual(list(parsed[0]), oppiq.HEADERS)
+            self.assertEqual(parsed[0]["NOTETEXT"], "Latest note")
+            self.assertEqual(parsed[1]["Appointment Scheduled on"], "")
             self.assertEqual([path.name for path in output.parent.iterdir()], ["OPPIQ_Report.csv"])
             self.assertTrue(FakeSql.instances[0].closed)
 
