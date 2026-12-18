@@ -761,16 +761,18 @@ if __name__ == "__main__":
     f2.close()
 
     
-    # Management route; reuse verified admin authentication.
-    from helper.shutdown_control import install_shutdown_route
-    install_shutdown_route(app)
-
-    # REACT_APP_DEBUG configures the frontend; never let it enable an exposed
-    # Flask development debugger in the production API.
-    if os.environ.get("REPORTING_DASHBOARD_ENV", "").lower() == "development":
-        print("Running local development API without interactive debugger")
-        app.run(host="127.0.0.1", port=5000, debug=False, use_reloader=False)
-    else:
-        print("Running production WSGI API")
-        serve(app, host='0.0.0.0', port=5000, threads=16, connection_limit=300,
-              backlog=1024, channel_timeout=150)
+    # The deployment control listener is private to this Windows host.
+    from helper.shutdown_control import start_shutdown_listener, close_shutdown_listener
+    shutdown_listener = start_shutdown_listener()
+    try:
+        # REACT_APP_DEBUG configures the frontend; never let it enable an
+        # exposed Flask development debugger in the production API.
+        if os.environ.get("REPORTING_DASHBOARD_ENV", "").lower() == "development":
+            print("Running local development API without interactive debugger")
+            app.run(host="127.0.0.1", port=5000, debug=False, use_reloader=False)
+        else:
+            print("Running production WSGI API")
+            serve(app, host='0.0.0.0', port=5000, threads=16, connection_limit=300,
+                  backlog=1024, channel_timeout=150)
+    finally:
+        close_shutdown_listener(shutdown_listener)

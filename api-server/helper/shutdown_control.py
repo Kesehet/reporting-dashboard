@@ -1,80 +1,111 @@
-"""Administrator HTTP shutdown for the process hosting serve.py.
-
-This management endpoint is intentionally not a dashboard navigation item.
-It never accepts chart API keys, unsigned SSO headers or URL credentials.
-"""
+"""Local Windows deployment control, separate from the public dashboard API."""
 import _thread
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import logging
+import socket
 import threading
 
-from flask import Response, request
-from authentication import verify_microsoft_token, verify_token
-from config import get_env_value
-
-_ADMIN_ROLE = "grp_SSO_DIS_ITBSReportAdmin"
-
-
-def _authorized_admin():
-    msal = request.headers.get("X-MSAL-ID-Token", "").strip()
-    authorization = request.headers.get("Authorization", "").strip()
-    if msal:
-        identity = verify_microsoft_token(msal)
-    elif authorization:
-        identity = verify_token(authorization)
-    else:
-        return False
-    if not isinstance(identity, dict):
-        return False
-
-    # LDAP role is signed by the server; Azure roles are signed by the
-    # configured tenant and audience. Do not trust request_identity's loose
-    # SSO presence check or the chart API key for administrative actions.
-    if identity.get("role") == _ADMIN_ROLE:
-        return True
-    roles = identity.get("roles")
-    if isinstance(roles, list) and _ADMIN_ROLE in roles:
-        return True
-    # Optional explicitly configured Azure object IDs for SSO administrators.
-    # Check them only against a verified Microsoft token (not caller headers).
-    if msal and isinstance(identity.get("oid"), str):
-        allowed = {
-            item.strip().lower()
-            for item in (get_env_value("REPORTING_SHUTDOWN_ADMIN_OIDS") or "").split(",")
-            if item.strip()
-        }
-        return identity["oid"].lower() in allowed
-    return False
+SHUTDOWN_PORT = 5011
+logger = logging.getLogger(__name__)
 
 
 def _schedule_stop():
-    # Give the empty 204 response time to reach the client, then interrupt
-    # the main Python thread. Waitress and Flask handle KeyboardInterrupt
-    # using their usual process-exit path rather than calling os._exit.
+    # Allow the small HTTP response to reach the client before interrupting
+    # the server's main thread. Flask/Waitress use their normal exit paths.
     timer = threading.Timer(0.75, _thread.interrupt_main)
     timer.daemon = True
     timer.start()
 
 
-def install_shutdown_route(app, schedule_stop=None):
-    schedule = schedule_stop or _schedule_stop
-    lock = threading.Lock()
-    requested = False
+class _ShutdownHandler(BaseHTTPRequestHandler):
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(3)
 
-    def empty(status):
-        return Response(status=status, headers={"Cache-Control": "no-store"})
+    def log_message(self, *args):
+        pass  # Record the shutdown event, not every local probe.
 
-    @app.get("/internal/shutdown")
-    def shutdown():
-        nonlocal requested
-        # Flask automatically maps HEAD to GET; a probe must never stop us.
-        if request.method != "GET":
-            return empty(405)
-        if request.args:
-            return empty(400)
-        if not _authorized_admin():
-            return empty(403)
-        with lock:
-            if not requested:
-                app.logger.warning("Server shutdown requested by a verified administrator")
-                schedule()
-                requested = True
-        return empty(204)
+    def _empty(self, status):
+        self.close_connection = True
+        self.send_response_only(status)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        if status != 204:
+            self.send_header("Content-Length", "0")
+        self.end_headers()
+        self.wfile.flush()
+
+    def do_GET(self):
+        if self.path != "/internal/shutdown":
+            return self._empty(404)
+        # This private listener is never proxied by the public Flask app.
+        # Accept only loopback Host and peers; reject forwarded/browser
+        # cross-origin requests to reduce accidental shutdowns.
+        expected_host = f"127.0.0.1:{self.server.server_port}"
+        if (self.client_address[0] != "127.0.0.1"
+                or self.headers.get("Host") != expected_host
+                or any(name.lower() in ("origin", "referer", "forwarded",
+                                        "via", "purpose", "sec-purpose")
+                       or name.lower().startswith(("sec-fetch-", "x-forwarded-"))
+                       for name in self.headers)):
+            return self._empty(403)
+        with self.server.request_lock:
+            first_request = not self.server.shutdown_requested
+            self.server.shutdown_requested = True
+        try:
+            self._empty(204)
+        finally:
+            if first_request:
+                logger.warning("Local deployment shutdown requested")
+                self.server.schedule_stop()
+
+    def do_HEAD(self):
+        self._empty(405)
+
+    def do_POST(self):
+        self._empty(405)
+
+    def do_OPTIONS(self):
+        self._empty(405)
+
+
+class _LocalHTTPServer(ThreadingHTTPServer):
+    def server_bind(self):
+        # Windows SO_REUSEADDR can permit a second listener on the same port.
+        # Request exclusive ownership so a deployment cannot stop a different
+        # process when a port is already occupied.
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.allow_reuse_address = False
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
+def start_shutdown_listener(port=SHUTDOWN_PORT, schedule_stop=None):
+    """Bind only to IPv4 loopback; no app login or token is required.
+
+    Remote automation invokes this API on the host using Windows remoting.
+    The public Flask/Waitress listener never exposes this route.
+    """
+    try:
+        server = _LocalHTTPServer(("127.0.0.1", port), _ShutdownHandler)
+    except OSError as error:
+        logger.error("Local deployment listener unavailable on port %d (%s)", port, type(error).__name__)
+        return None
+    server.daemon_threads = True
+    server.request_lock = threading.Lock()
+    server.shutdown_requested = False
+    server.schedule_stop = schedule_stop or _schedule_stop
+    thread = threading.Thread(target=server.serve_forever,
+                              kwargs={"poll_interval": 0.2},
+                              name="deployment-control", daemon=True)
+    thread.start()
+    server.listener_thread = thread
+    logger.info("Local deployment listener active on port %d", server.server_port)
+    return server
+
+
+def close_shutdown_listener(server):
+    if server is not None:
+        server.shutdown()
+        server.server_close()
+        server.listener_thread.join(timeout=3)

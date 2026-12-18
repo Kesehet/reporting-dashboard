@@ -71,4 +71,18 @@ if "%TEST_FAILED%"=="1" echo ERROR: Regression tests failed. Produced build file
 if "%BUILD_FAILED%"=="1" exit /b 1
 if "%TEST_FAILED%"=="1" exit /b 1
 echo All builds and tests passed.
+rem Optional deployment: py_build.bat SERVER \\SERVER\SHARE\FOLDER prod
+rem No remote shutdown/copy occurs in a normal argument-free build.
+if not "%~1"=="" (
+    if "%~2"=="" (
+        echo ERROR: Specify deployment UNC folder and environment.
+        exit /b 1
+    )
+    if "%~3"=="" (
+        echo ERROR: Specify dev, qa, or prod.
+        exit /b 1
+    )
+    powershell.exe -NoProfile -NonInteractive -File "%~dp0scripts\deploy_dashboard.ps1" -ComputerName "%~1" -Destination "%~2" -Environment "%~3"
+    if errorlevel 1 exit /b 1
+)
 exit /b 0

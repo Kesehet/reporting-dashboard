@@ -221,6 +221,16 @@ The dashboard again provides the original **LDAP username/password** and **Micro
 - Runtime logs are written under `logs/` (override with `REPORTING_LOG_DIR`): `serve.log`, `cache_gen.log`, and `csvLoader.log`. Each has a 2 MiB rotation threshold plus two backups. CSV import reports contain counts, not SQL or customer rows; per-row progress and normal cache successes are summarized. Existing scheduled-task stdout/stderr files and HTML archives are not deleted by the application; their external retention must be configured separately.
 
 
-### Administrator shutdown API
+### Deployment shutdown and Robocopy
 
-`GET /internal/shutdown` is available whenever `serve.py` is running; no enable flag is required. It is absent from normal navigation and returns HTTP 204 with no body, then interrupts the running server process. The regular deployment supervisor may restart it automatically. Use the normal authenticated administrator API client on the secure dashboard origin; no separate shutdown token is needed. Verified LDAP administrators and verified Microsoft administrator role claims can use it. For Microsoft accounts without that role claim, configure their Azure object IDs in `REPORTING_SHUTDOWN_ADMIN_OIDS` (comma-separated). Ordinary chart API keys, unsigned SSO headers, query-string credentials, HEAD requests and non-admin users cannot shut down the server. Shutdown may interrupt unfinished reports/work; avoid triggering it during imports and migrations.
+The build now includes a **separate loopback-only control listener** on `127.0.0.1:5011`. On the server, `GET http://127.0.0.1:5011/internal/shutdown` returns empty HTTP 204 and requests normal server termination. It requires no dashboard login, secret header, or environment toggle. It is deliberately not exposed on the public API port. A normal browser cross-origin or forwarded request is rejected; this control relies on the Windows host's local-user trust boundary.
+
+From your build PC, use the existing Windows remote-management permissions (WinRM) and SMB share:
+
+```bat
+py_build.bat SERVER "\\SERVER\SHARE\FOLDER" prod
+```
+
+This optional deployment runs only after successful builds and regressions. It validates the existing destination and selected environment binaries, sends the local GET through PowerShell remoting, checks that the control/public listeners belong to the expected environment executable, waits for its processes and listeners to disappear, then uses Robocopy and SHA-256 checks to copy the three selected environment executables only. No configuration, logs, or other files are deleted or overwritten. Without arguments, the batch file still builds and tests locally.
+
+WinRM must be available from the build PC and the destination share writable by the invoking Windows account. The initial deployment of this version must be stopped manually if the older executable has no local control listener yet. If the service is automatically restarted or does not stop, copy is aborted. Start the deployed server manually afterwards. Avoid running deployment during active migrations/imports; a server shutdown may interrupt work.
