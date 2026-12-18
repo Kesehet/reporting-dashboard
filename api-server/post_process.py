@@ -24,33 +24,33 @@ def post_process_txns(sql, txn, tracking_codes_added_this_run=None):
     try:
         ensure_properties_table(txn)
     except Exception as e:
-        print("Error creating Properties table" + str(e))
+        logger.error("Error creating Properties table (%s)", type(e).__name__)
 
     try:
         populate_properties_table(sql, txn)
     except Exception as e:
-        print("Error populating Properties table" + str(e))
+        logger.error("Error populating Properties table (%s)", type(e).__name__)
 
     try:
         process_dds_amounts(sql, txn)
     except Exception as e:
-        print("Error processing DDS amounts" + str(e))
+        logger.error("Error processing DDS amounts (%s)", type(e).__name__)
 
     try:
         account_status_fetch(sql, txn)
     except Exception as e:
-        print("Error in account_status_fetch" + str(e))
+        logger.error("Error in account_status_fetch (%s)", type(e).__name__)
 
     try:
         encrypt_all_pii_columns(sql, txn, tracking_codes_added_this_run)
     except Exception as e:
-        logger.exception("PII encryption failed; do not silently persist unencrypted data")
+        logger.error("PII encryption failed; CSV remains pending (error=%s)", type(e).__name__)
         raise
     
     try:
         load_workspace_data(we, txn, tracking_codes_added_this_run)
     except Exception as e:
-        print("Error in extract_workspace_data" + str(e))
+        logger.error("Error in extract_workspace_data (%s)", type(e).__name__)
 
     
     print("Finished post processing of transactions.")
@@ -187,9 +187,8 @@ def process_dds_amounts(sql, txn, *, report_error=None):
                 report_error("Could not save DDS properties because required data was missing.")
 
             runs += 1
-            if total_items and report_error is None:
-                sys.stdout.write(f"\r{int((runs / total_items) * 100)}% - DDS dollar amount for account number {acc}. - {doll_amt}     ")
-                sys.stdout.flush()
+            if total_items and report_error is None and (runs % 1000 == 0 or runs == total_items):
+                logger.info("DDS processing: %d/%d", runs, total_items)
 
 
 def load_workspace_data(workspace, txn, tracking_codes_added_this_run):
@@ -209,7 +208,6 @@ def load_workspace_data(workspace, txn, tracking_codes_added_this_run):
     for tracking_code in tracking_codes_to_process:
         if tracking_code is None:
             continue
-        print(f"Extracting workspace data for tracking code {tracking_code}...")
         extract_workspace_data(workspace, tracking_code)
 
 
@@ -219,7 +217,7 @@ def extract_workspace_data(workspace, trackingCode):
         return data
         
     except Exception as e:
-        print("Error in extract_workspace_data" + str(e))
+        logger.error("Error in extract_workspace_data (%s)", type(e).__name__)
         
 
 
@@ -234,7 +232,7 @@ def metrics_updater(sql, txn):
             '''
         )
     except Exception as e:
-        print("Error processing new app statuses" + str(e))
+        logger.error("Error processing new app statuses (%s)", type(e).__name__)
 
 
     try:
@@ -255,7 +253,7 @@ def metrics_updater(sql, txn):
                 '''
                             )
     except Exception as e:
-        print("Error processing bot users" + str(e))
+        logger.error("Error processing bot users (%s)", type(e).__name__)
         
 
 
@@ -323,7 +321,7 @@ def account_status_fetch(sql, txn):
                         })
 
         except Exception as e:
-            print("Error processing loan account statuses" + str(e))
+            logger.error("Error processing loan account statuses (%s)", type(e).__name__)
 
         print("Finished processing loan account statuses.")
     finally:

@@ -263,21 +263,18 @@ class SQLConn:
                     except pyodbc.Error as e2:
                         if attempt == retries - 1 or "Connection is busy with results for another command" not in str(e2):
                             if debug:
-                                print(f"Error executing query after retry: {e2} \nQuery: {query}")
+                                logger.error("SQL write retry failed (kind=%s, SQLSTATE=%s)", self.kind or "default", _sqlstate(e2))
                             else:
                                 print("Connection is Busy.")
                             return False
             else:
-                print(f"Error executing query: {e} \nQuery: {query}")
+                logger.error("SQL write failed (kind=%s, SQLSTATE=%s)", self.kind or "default", _sqlstate(e))
                 return False
         
 
 
         if debug:
-            if len(query) > 300:
-                    with open("SQL Failed.txt", 'a') as f:
-                        f.write(query+"\n")
-            print(f"Executed query: {query[0:50]}")
+            logger.debug("SQL write completed (query_hash=%s)", hashlib.sha256(query.encode("utf-8")).hexdigest()[:16])
         self.connection.commit()
         return True
     
@@ -293,7 +290,7 @@ class SQLConn:
             results = [dict(zip(columns, row)) for row in rows]
             return results
         except pyodbc.Error as e:
-            print(f"Error executing query: {e} \nQuery: {query}")
+            logger.error("SQL read failed (kind=%s, SQLSTATE=%s)", self.kind or "default", _sqlstate(e))
             return None
 
     def setup(self):
@@ -519,9 +516,7 @@ class Transaction:
                     logger.warning("Could not remove unreadable SQL cache %s", query_hash)
 
         if debug:
-            print("SQL Error: Executing SQL query:")
-            print(query)
-            print("-----------------------------------------")
+            logger.debug("Executing SQL read (kind=%s, query_hash=%s)", getattr(self.sql_conn, "kind", "") or "default", query_hash)
 
         if "()" in query:
             query = query.replace("IN ()", "IN ('0000','00000')")
@@ -553,12 +548,10 @@ class Transaction:
                         elif r.get("BranchId") is not None and r.get("BranchId") != "":
                             r["BranchName"] = "|".join([str(p) + " - "+ get_branch_name(r.get("BranchId", r.get("BranchID"))) for p in process_branch_id(r.get("BranchId", r.get("BranchID")))  ])
                 resp = cleaned_resp
-        except Exception:
-            logger.exception(
-                "SQL query failed (query_hash=%s, query_length=%d)",
-                query_hash,
-                len(query),
-            )
+        except Exception as exc:
+            logger.error("SQL read failed (kind=%s, query_hash=%s, error=%s, SQLSTATE=%s)",
+                         getattr(self.sql_conn, "kind", "") or "default", query_hash, type(exc).__name__,
+                         _sqlstate(exc) if isinstance(exc, pyodbc.Error) else "-")
             # Propagate database errors so callers do not treat them as zero.
             raise
 
@@ -660,8 +653,13 @@ class Transaction:
         trackingCode = ""
         ret = ""
         ctr = 0
+        skipped = 0
+        failed_inserts = failed_updates = 0
+        inserted = updated = 0
         insert_statements = []  # Collect all insert statements here
         update_statements = []  # Collect all update statements here
+        insert_codes = []
+        update_codes = []
         old_txns = [code for code in self.get_eCATrackingCodes() if code is not None and code != ""]
         if not old_txns:
             old_txns = []
@@ -690,26 +688,24 @@ class Transaction:
 
             if str(tracking_code).lower() == "nan" or str(tracking_code).lower() == "" or str(tracking_code).lower() == None:
                 self.record_skipped_tracking_code(tracking_code, "Tracking code is null or missing")
-                ret += f"ECa Tracking code is ignored in row as its null <pre>{sanitize_csv_text(row)}</pre>.<br>"
+                skipped += 1
                 continue
 
             
             primary_name = sanitize_csv_text(row.get("Primary Name", ""))
             if primary_name.lower() in PRIMARY_NAME_IGNORE or "test" in primary_name.lower():
                 self.record_skipped_tracking_code(tracking_code, "Primary name ignored by filter")
-                ret += f"Primary Name is ignored in row <pre>{sanitize_csv_text(row)}</pre>.<br>"
+                skipped += 1
                 continue
 
             if tracking_code in seen_tracking_codes:
                 self.record_skipped_tracking_code(tracking_code, "Duplicate tracking code in current file")
-                ret += f"Duplicate ECa Tracking code found and ignored <pre>{sanitize_csv_text(row)}</pre>.<br>"
+                skipped += 1
                 continue
 
             seen_tracking_codes.add(tracking_code)
             tracking_exists = tracking_code in old_txns or self.tracking_code_exists(tracking_code)
 
-            sys.stdout.write(f"\r        {int((ctr/len(all_rows))*100)} %  -  {ctr}/{len(all_rows)} preprocessed. ")
-            sys.stdout.flush()
             for csv_column, sql_column in M_CSV_TO_SQL_COLUMNS.items():
                 value = sanitize_csv_text(row.get(csv_column, "")).strip() if pd.notna(row.get(csv_column, "")) else "NULL"
 
@@ -769,51 +765,47 @@ class Transaction:
                     update_statements.append(
                         f"UPDATE {TABLE_NAME} SET {', '.join(update_set_clauses)} WHERE eCATrackingCode = '{trackingCode}'"
                     )
+                    update_codes.append(tracking_code)
             else:
                 insert_statements.append(insert_statement)
+                insert_codes.append(tracking_code)
                 self.record_skipped_tracking_code(tracking_code, "Tracking code not found in database; insert queued")
             ctr += 1
             
 
-        print(f"We now have {len(insert_statements)} insert statements and {len(update_statements)} update statments.")
+        logger.info("CSV batch prepared: rows=%d inserts=%d updates=%d skipped=%d",
+                    len(all_rows), len(insert_statements), len(update_statements), skipped)
+        # Store counts only; never copy SQL statements or source rows into logs.
+        for i in range(0, len(insert_statements), 999):
+            batch = insert_statements[i:i + 999]
+            try:
+                if not sql.execute(query=prefix_insert_statement + ", ".join(batch)):
+                    raise RuntimeError("SQL execution failed")
+                inserted += len(batch)
+            except Exception as exc:
+                failed_inserts += len(batch)
+                for code in insert_codes[i:i + len(batch)]:
+                    self.record_skipped_tracking_code(code, 'Insert failed: SQL execution failed')
+                logger.error("CSV insert batch failed (rows=%d, error=%s)", len(batch), type(exc).__name__)
 
-        
-        # Execute all collected insert statements in one batch
-        if insert_statements:
-            batch_sizer = 999
-            for i in range(0, len(insert_statements), batch_sizer):
+        for code, update_statement in zip(update_codes, update_statements):
+            try:
+                if not sql.execute(query=update_statement):
+                    raise RuntimeError("SQL execution failed")
+                updated += 1
+            except Exception:
+                failed_updates += 1
+                self.record_skipped_tracking_code(code, 'Update failed: SQL execution failed')
 
-                sys.stdout.write(f"\r        {int((i/len(insert_statements))*100)} %  -  {i}/{len(insert_statements)} inserts completed. ")
-                sys.stdout.flush()
-                print("")
-
-                batch = insert_statements[i:i + batch_sizer]
-                full_insert_statement = prefix_insert_statement + ", ".join(batch)
-                try:
-                    if not sql.execute(query=full_insert_statement):
-                        raise RuntimeError("SQL execution failed")
-                except Exception as e:
-                    self.record_skipped_tracking_code(trackingCode, f"Insert failed: {str(e)}")
-                    ret += f" <b style='color:red;'>Error running query => <strong>{str(e)}</strong></b><br>"
-                ret += f"Running Query:  <b style='color:green;'>{full_insert_statement}</b><br>"
-            ret += f"Running Query:  <b style='color:pink;'>{full_insert_statement}</b><br>"
-
-        # Execute all collected update statements in one batch
-        if update_statements:
-            ctr = 1
-            for update_statement in update_statements:
-                sys.stdout.write(f"\r{int((ctr/len(update_statements))*100)} %  -  {ctr}/{len(update_statements)} updates completed. ")
-                sys.stdout.flush()
-                ctr+=1
-                try:
-                    if not sql.execute(query=update_statement):
-                        raise RuntimeError("SQL execution failed")
-                except Exception as e:
-                    self.record_skipped_tracking_code(trackingCode, f"Update failed: {str(e)}")
-                    ret += f" <b style='color:red;'>Error running query => <strong>{str(e)}</strong></b><br>"
-                ret += f"Running Query:  <b style='color:yellow;'>{update_statement}</b><br>"
-
-        return ret + " \n\n\n <hr/> Executed <b style='color:cyan;'>" + str(ctr) + "</b> txns.<hr/> "
+        summary = (f"CSV batch: {len(all_rows)} rows; {inserted} inserted; "
+                   f"{updated} updated; {skipped} skipped; "
+                   f"{failed_inserts} failed inserts; {failed_updates} failed updates.")
+        logger.info("%s", summary)
+        if failed_inserts or failed_updates:
+            logger.error("CSV batch incomplete: failed inserts=%d, failed updates=%d",
+                         failed_inserts, failed_updates)
+            return "<b>Error running query => CSV batch incomplete.</b><br>" + summary + "<br>"
+        return summary + "<br>"
 
     def clean_response(self,json):
         for i in range(len(json)):
@@ -1012,7 +1004,7 @@ class WorkspaceExtract:
         )
         
         try:
-            print(f"[*] Logging in as {self.username}...")
+            logger.debug("Workspace login started")
             response = self.session.post(
                 login_url,
                 data={
@@ -1103,7 +1095,7 @@ class WorkspaceExtract:
         }
         
         try:
-            print(f"\n[*] Querying for tracking code: {tracking_code}")
+            logger.debug("Workspace lookup started")
             response = self.session.post(
                 query_url,
                 json=payload,
@@ -1117,7 +1109,7 @@ class WorkspaceExtract:
                 return self.extract_queue_and_assigned(data)
             else:
                 print(f"[-] Query failed. Status: {response.status_code}")
-                print(f"    Response: {response.text[:200]}")
+                logger.debug("Workspace response body omitted")
                 return None
                 
         except Exception as e:
@@ -1149,7 +1141,7 @@ class WorkspaceExtract:
                 form_result['submissionXml'] = form_result['submissionXml'].replace('\n', '').replace('\r', '').replace("  ", " ")
             extracted.append(item)
             if item.get("tracking_code") is None:
-                print(f"    Warning: tracking_code is None in form result: {form_result}")
+                logger.warning("Workspace result missing tracking code")
         
         return extracted, result.get('result', [])
 
@@ -1211,9 +1203,7 @@ def query_maker(tablename = "[DigitalReport].[dbo].[Transactions]", columns = []
     
 
     if debug:
-        print(" ________________________________________________")
-        print(query)
-        print(" ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^")
+        logger.debug("Workspace SQL operation started")
 
     
     return query

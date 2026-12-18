@@ -42,7 +42,7 @@ class DefaultReportCacheTests(unittest.TestCase):
         from unittest.mock import mock_open
         logs = "/charts/Other?start_date=__OFFSET_-1__\n/charts/Transaction Logger?old=1\n"
         with patch.dict("os.environ", {"ALL_FILTERS_CHART_API_KEY": "test"}), \
-                patch("cache_gen.load_dotenv"), patch("cache_gen.update_metrics"), \
+                patch("cache_gen.load_runtime_environment"), patch("cache_gen.update_metrics"), \
                 patch("builtins.open", mock_open(read_data=logs)), \
                 patch("cache_gen.warm_request", return_value="cached") as warm:
             self.assertEqual(cache_gen.generate_cache(), 0)

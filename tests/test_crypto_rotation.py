@@ -198,15 +198,40 @@ class CryptoRotationTests(unittest.TestCase):
         crypto.encrypt_string("second record")
         self.assertEqual(crypto.get_keyring()["current_id"], current_id)
 
-    def test_inactive_historical_gcm_key_is_not_silently_replaced(self):
+    def test_missing_active_key_is_automatically_recovered_without_losing_history(self):
         original_id = crypto.key_rotation()
+        original = crypto.encrypt_string("historical record")
         ring = crypto.get_keyring()
         ring["current_id"] = None
         crypto._save_ring(ring)
-        with self.assertRaisesRegex(ValueError, "Historical GCM keys"):
-            crypto.encrypt_string("must not silently rotate")
-        self.assertEqual(crypto.get_keyring()["current_id"], None)
-        self.assertIn(original_id, [key["id"] for key in crypto.get_keyring()["keys"]])
+        new_ciphertext = crypto.encrypt_string("new record")
+        recovered = crypto.get_keyring()
+        self.assertNotEqual(recovered["current_id"], original_id)
+        self.assertIsNotNone(recovered["current_id"])
+        self.assertIn(original_id, [key["id"] for key in recovered["keys"]])
+        self.assertEqual(crypto.decrypt_string(original), "historical record")
+        self.assertEqual(crypto.decrypt_string(new_ciphertext), "new record")
+        crypto.encrypt_string("one more")
+        self.assertEqual(crypto.get_keyring()["current_id"], recovered["current_id"])
+
+    def test_dangling_active_key_reference_is_recovered_for_new_writes(self):
+        original_id = crypto.key_rotation()
+        original = crypto.encrypt_string("existing")
+        ring = crypto.get_keyring()
+        ring["current_id"] = "missing-key"
+        crypto._save_ring(ring)
+        created = crypto.encrypt_string("new")
+        self.assertNotEqual(crypto.get_keyring()["current_id"], "missing-key")
+        self.assertNotEqual(crypto.get_keyring()["current_id"], original_id)
+        self.assertEqual(crypto.decrypt_string(original), "existing")
+        self.assertEqual(crypto.decrypt_string(created), "new")
+
+    def test_corrupt_keyring_is_not_overwritten_to_recover_missing_key(self):
+        path = Path(self.tmp.name) / "keyring.json"
+        path.write_text("{invalid", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            crypto.encrypt_string("do not persist")
+        self.assertEqual(path.read_text(encoding="utf-8"), "{invalid")
 
     def test_gcm_roundtrip_unicode_empty_and_nonce_uniqueness(self):
         crypto.key_rotation()

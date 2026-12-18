@@ -6,9 +6,8 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 # Configuration must load before encrypted-data imports.
-if getattr(sys, "frozen", False):
-    load_dotenv(Path(sys.executable).resolve().parent / ".env", override=False)
-load_dotenv(Path.cwd() / ".env", override=False)
+from config import load_runtime_environment
+load_runtime_environment()
 
 from decrypt_tools import decrypt_tools
 from helper.crypto_rotation import crypto_api
@@ -240,12 +239,19 @@ def charts(name):
     g.usage_cache = 'miss'
     sql = SQLConn()
     try:
-        sql.connect()
-        if sql.connection is None:
-            return jsonify({
-                "error": "Database connection unavailable. Please retry.",
-                "chartName": name,
-            }), 503
+        # These reports own a CustomerDocumentCenter connection and never read
+        # from the default reporting database, including their CSV export.
+        document_center_chart = name in (
+            "Document Center Insigths", "Document Center Monthly Insigths",
+            "Document Center Monthly Insigths Line", "Shot Clock Application Reports Insights",
+        )
+        if not document_center_chart:
+            sql.connect()
+            if sql.connection is None:
+                return jsonify({
+                    "error": "Database connection unavailable. Please retry.",
+                    "chartName": name,
+                }), 503
         transactions = Transaction(sql)
 
         # Get chart data from the database
@@ -274,15 +280,19 @@ def charts(name):
 
         return _chart_http_response(resp, csv_requested)
 
-    except Exception as e:
-        resp = {
-            "error": str(e),
-            "chartName": name,
-            "stackTrace": traceback.format_exc()
-        }
-        app.logger.exception("Error while fetching chart data (chart=%s, path=%s)", name, request.path)
-        print(f"Error while fetching chart data: {str(e)}")
-        return jsonify(resp), 500
+    except ConnectionError:
+        source = "Customer Document Center" if document_center_chart else "Reporting"
+        app.logger.warning("Chart database unavailable (chart=%s, source=%s)", name, source)
+        return jsonify({"error": source + " database unavailable. Please retry.",
+                        "chartName": name}), 503
+    except Exception as exc:
+        # DB helpers log SQLSTATE and query fingerprint; avoid duplicate
+        # exception stacks and SQL/customer values in HTTP responses and logs.
+        frame = traceback.extract_tb(exc.__traceback__)[-1]
+        app.logger.error("Chart failed (chart=%s, error=%s, location=%s:%d)",
+                         name, type(exc).__name__, os.path.basename(frame.filename), frame.lineno)
+        return jsonify({"error": "Unable to load chart data. Check server logs.",
+                        "chartName": name}), 500
 
     finally:
         # Always disconnect and release the in-flight slot
@@ -670,6 +680,12 @@ def show_cache():
 
  
 if __name__ == "__main__":
+    if "--verify-packaging" not in sys.argv:
+        from runtime_logging import configure_logging
+        configure_logging("serve")
+        from flask.logging import default_handler
+        if default_handler in app.logger.handlers:
+            app.logger.removeHandler(default_handler)
     if sys.argv[1:2] == ["--reconcile-manual-review"]:
         from report_modules.manual_review_reconcile import main as reconcile_manual_review
         with app.app_context():
@@ -727,26 +743,16 @@ if __name__ == "__main__":
         print("OPPIQ CSV refresh failed; existing CSV (if any) was left untouched.")
         traceback.print_exc()
 
-    print("--------------------------------------------------------- Testing Default SQL Connection ---------------------------------------------------------")
-    sql = SQLConn()
-    sql.connect()
-    #sql.setup()
-    sql.log_tables()
-    sql.disconnect()
-    
-    print("--------------------------------------------------------- Testing EDW SQL Connection ---------------------------------------------------------")
-    sql = SQLConn(kind="CRFEDW")
-    sql.connect()
-    sql.log_tables()    
-    sql.disconnect()
-
-    print("--------------------------------------------------------- Testing CustomerDocumentCenter SQL Connection ---------------------------------------------------------")
-    sql = SQLConn(kind="CustomerDocumentCenter")
-    sql.connect()
-    sql.log_tables()    
-    sql.disconnect()
-
-    print("-----------------------------------------------------------------------------------------------------------------")
+    for connection_kind in ("", "CRFEDW", "CustomerDocumentCenter"):
+        probe = SQLConn(kind=connection_kind)
+        try:
+            probe.connect()
+            if probe.connection is not None:
+                app.logger.info("SQL startup connection available (kind=%s)", connection_kind or "default")
+            else:
+                app.logger.warning("SQL startup connection unavailable (kind=%s)", connection_kind or "default")
+        finally:
+            probe.disconnect()
 
     # Reset Cache Gen URLS
     f2 = open("base_logged_chart_urls.txt", "r")

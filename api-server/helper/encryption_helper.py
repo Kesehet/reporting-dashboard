@@ -8,6 +8,7 @@ import base64
 import binascii
 import hashlib
 import json
+import logging
 import os
 import secrets
 import sys
@@ -25,6 +26,7 @@ _VERSION = "v2"
 _NONCE_SIZE = 12
 _TAG_SIZE = 16
 _LOCK = RLock()
+logger = logging.getLogger(__name__)
 CURRENT_KEY_FILE = "enc.key"
 OLD_KEY_FILE = "old_enc.key"
 
@@ -286,24 +288,37 @@ def key_metadata():
 
 
 def ensure_write_key():
-    """Provision an initial persistent GCM key only when no GCM key exists.
+    """Ensure a persistent GCM write key exists without losing historical keys.
 
-    This is not rotation: never replace an existing active key or silently
-    reactivate a previously disabled GCM key. Legacy ECB keys remain intact.
-    The key is generated only on the first plaintext write, not on import.
+    Never replace a valid active key or reactivate disabled historical keys.
+    If the active pointer is absent, automatically provision a new write key
+    and preserve all historical keys. The key is generated on first plaintext
+    write, not on import.
     """
     with _LOCK:
         with _ring_file_lock():
             ring = _sync_ring()
-            if ring.get("current_id"):
-                _key_bytes(ring, ring["current_id"], "AES_GCM")
+            current_id = ring.get("current_id")
+            if current_id and any(key["id"] == current_id and key["algorithm"] == "AES_GCM"
+                                  for key in ring["keys"]):
+                _key_bytes(ring, current_id, "AES_GCM")
                 return ring
-            if any(key["algorithm"] == "AES_GCM" for key in ring["keys"]):
-                raise ValueError("Historical GCM keys have no active key; reconcile before writing")
+            # A missing active pointer or dangling reference is recoverable for
+            # new writes. Retain all available historical decryption material.
+            recovering = bool(current_id) or any(key["algorithm"] == "AES_GCM" for key in ring["keys"])
+            # Validate all retained GCM material before adding any new key.
+            # A corrupted ring remains a hard failure, not a plaintext fallback.
+            for key in ring["keys"]:
+                if key["algorithm"] == "AES_GCM":
+                    _key_bytes(ring, key["id"], "AES_GCM")
             raw = secrets.token_bytes(32)
-            _insert(ring, raw, "AES_GCM", "initial-write")
+            _insert(ring, raw, "AES_GCM", "missing-active-key-recovery" if recovering else "initial-write")
             ring["current_id"] = _key_id(raw)
             _save_ring(ring)
+            if recovering:
+                logger.warning("No active encryption key: automatically provisioned a new GCM write key; historical keys retained")
+            else:
+                logger.info("Provisioned initial GCM write key")
             return ring
 
 

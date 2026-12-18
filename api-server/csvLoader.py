@@ -1,6 +1,10 @@
 import pandas as pd
 import csv
 import logging
+from config import load_runtime_environment
+
+if __name__ == "__main__":
+    load_runtime_environment()
 
 from DB import Transaction, SQLConn
 from application import update_JMExtract
@@ -315,11 +319,12 @@ def load_single_csv_file(file_name, folder_path="uploads/reports"):
             elif code.startswith("C"):
                 rows_starting_with_C.append(row)
 
+        _ensure_csv_write_key(rows_starting_with_B + rows_starting_with_C)
         ret = core_process(rows_starting_with_B, sql, txn)
         ret += core_process(rows_starting_with_C, sql, txn)
 
-        update_conf(file_name, folder_path)
         post_process_txns(sql, txn, tracking_codes_added_this_run=all_tracking_codes_updated_this_run)
+        update_conf(file_name, folder_path)
         log_file(ret, f"{datetime.now().isoformat()} run", folder_path)
         update_JMExtracts(sql, txn)
 
@@ -348,87 +353,101 @@ def get_csv(folder_path = "uploads/reports", run_jm=True):
     sql = SQLConn()
     sql.connect()
     txn = Transaction(sql)
-    ret = ""
+    try:
+        ret = ""
 
-    csv_files = [file for file in os.listdir(folder_path) if file.endswith('.csv') or file.endswith('.xlsx') or file.endswith('.xls')]
-    all_tracking_codes_updated_this_run = set()
-    ctr = 0
-    failed_files = []
-    for csv_file in csv_files:
-        if get_env_value("AUTO_UPDATE_CSV") == "true" or get_env_value("AUTO_UPDATE_CSV") == "True" or get_env_value("AUTO_UPDATE_CSV") == "1":
-            pass
-        else:
-            return "Enable AUTO_UPDATE_CSV to run csv loader"
-        ctr = ctr + 1
-        update_metrics("csv_loader_progress", f"Processing {csv_file} - {ctr} / {len(csv_files)} files completed.")
+        csv_files = [file for file in os.listdir(folder_path) if file.endswith('.csv') or file.endswith('.xlsx') or file.endswith('.xls')]
+        all_tracking_codes_updated_this_run = set()
+        ctr = 0
+        failed_files = []
+        completed_files = []
+        for csv_file in csv_files:
+            if get_env_value("AUTO_UPDATE_CSV") == "true" or get_env_value("AUTO_UPDATE_CSV") == "True" or get_env_value("AUTO_UPDATE_CSV") == "1":
+                pass
+            else:
+                return "Enable AUTO_UPDATE_CSV to run csv loader"
+            ctr = ctr + 1
+            update_metrics("csv_loader_progress", f"Processing {csv_file} - {ctr} / {len(csv_files)} files completed.")
 
-        file_path = os.path.join(folder_path, csv_file)
-        if file_exists_in_conf(csv_file, folder_path):
-            ret += f"File already processed:  <b style='color:purple;'>{file_path}</b><br>"
-            continue
-        if not os.path.exists(file_path):
-            ret += f"File not found:  <b style='color:red;'>{file_path}</b><br>"
-            continue
+            file_path = os.path.join(folder_path, csv_file)
+            if file_exists_in_conf(csv_file, folder_path):
+                ret += f"File already processed:  <b style='color:purple;'>{file_path}</b><br>"
+                continue
+            if not os.path.exists(file_path):
+                ret += f"File not found:  <b style='color:red;'>{file_path}</b><br>"
+                continue
 
-        try:
-            rows = prepare_rows(file_path)
-        except ValueError as exc:
-            failed_files.append(csv_file)
-            update_metrics("csv_loader_errors", f"Rejected {csv_file}: {exc}")
-            print(f"CSV import rejected: {csv_file}: {exc}")
-            continue
-        if len(rows) == 0:
-            ret += f"No rows found in file:  <b style='color:orange;'>{file_path}</b><br>"
-            continue
+            try:
+                rows = prepare_rows(file_path)
+            except ValueError as exc:
+                failed_files.append(csv_file)
+                update_metrics("csv_loader_errors", f"Rejected {csv_file}: {exc}")
+                print(f"CSV import rejected: {csv_file}: {exc}")
+                continue
+            if len(rows) == 0:
+                ret += f"No rows found in file:  <b style='color:orange;'>{file_path}</b><br>"
+                continue
 
-        file_rows = deduplicate_tracking_codes(rows)
-        if len(file_rows) == 0:
-            ret += f"No valid rows found in file:  <b style='color:orange;'>{file_path}</b><br>"
-            continue
+            file_rows = deduplicate_tracking_codes(rows)
+            if len(file_rows) == 0:
+                ret += f"No valid rows found in file:  <b style='color:orange;'>{file_path}</b><br>"
+                continue
 
-        print(f"Starting csv pull for {csv_file}.")
-        rows_starting_with_B = []
-        rows_starting_with_C = []
+            logging.getLogger(__name__).info("CSV processing started: %s", os.path.basename(csv_file))
+            rows_starting_with_B = []
+            rows_starting_with_C = []
 
-        for row in file_rows:
-            code = str(row.get("eCA Tracking Code", ""))
-            all_tracking_codes_updated_this_run.add(code)
-            if code.startswith("B"):
-                rows_starting_with_B.append(row)
-            elif code.startswith("C"):
-                rows_starting_with_C.append(row)
+            for row in file_rows:
+                code = str(row.get("eCA Tracking Code", ""))
+                if code.startswith("B"):
+                    rows_starting_with_B.append(row)
+                elif code.startswith("C"):
+                    rows_starting_with_C.append(row)
 
-        file_failed = False
-        try:
-            print("\nPre processing B Tracking code")
-            update_metrics("csv_loader_logs", f"Processing B tracking code for {csv_file} with {len(rows_starting_with_B)} rows.")
-            ret += core_process(rows_starting_with_B,sql,txn)
-        except Exception as e:
-            update_metrics("csv_loader_errors", f"Processing B tracking code for {csv_file} failed with {e}")
-            print(f"Pre Processing B Txn failed: {e}")
-            file_failed = True
-        try:
-            print("\nPre processing C Tracking code")
-            update_metrics("csv_loader_logs", f"Processing C tracking code for {csv_file} with {len(rows_starting_with_C)} rows.")
-            ret += core_process(rows_starting_with_C,sql,txn)
-        except Exception as e:
-            update_metrics("csv_loader_errors", f"Processing C tracking code for {csv_file} failed with {e}")
-            print(f"Pre Processing C Txn failed: {e}")
-            file_failed = True
+            file_failed = False
+            try:
+                _ensure_csv_write_key(rows_starting_with_B + rows_starting_with_C)
+            except Exception as exc:
+                logging.getLogger(__name__).error("CSV encryption preflight failed (error=%s); file left pending", type(exc).__name__)
+                failed_files.append(csv_file)
+                continue
+            all_tracking_codes_updated_this_run.update(
+                str(row.get("eCA Tracking Code", "")) for row in rows_starting_with_B + rows_starting_with_C)
+            try:
+                logging.getLogger(__name__).info("Processing B tracking codes: %d", len(rows_starting_with_B))
+                update_metrics("csv_loader_logs", f"Processing B tracking code for {csv_file} with {len(rows_starting_with_B)} rows.")
+                ret += core_process(rows_starting_with_B,sql,txn)
+            except Exception as e:
+                update_metrics("csv_loader_errors", f"Processing B tracking code for {csv_file} failed with {e}")
+                logging.getLogger(__name__).error("B transaction processing failed (%s)", type(e).__name__)
+                file_failed = True
+            try:
+                logging.getLogger(__name__).info("Processing C tracking codes: %d", len(rows_starting_with_C))
+                update_metrics("csv_loader_logs", f"Processing C tracking code for {csv_file} with {len(rows_starting_with_C)} rows.")
+                ret += core_process(rows_starting_with_C,sql,txn)
+            except Exception as e:
+                update_metrics("csv_loader_errors", f"Processing C tracking code for {csv_file} failed with {e}")
+                logging.getLogger(__name__).error("C transaction processing failed (%s)", type(e).__name__)
+                file_failed = True
 
-        if file_failed:
-            failed_files.append(csv_file)
-        else:
+            if file_failed:
+                failed_files.append(csv_file)
+            else:
+                completed_files.append(csv_file)
+
+        if all_tracking_codes_updated_this_run:
+            post_process_txns(sql,txn, tracking_codes_added_this_run=all_tracking_codes_updated_this_run)
+        # Only mark files processed after encryption/post-processing succeeds.
+        for csv_file in completed_files:
             update_conf(csv_file, folder_path)
-
-    if all_tracking_codes_updated_this_run:
-        post_process_txns(sql,txn, tracking_codes_added_this_run=all_tracking_codes_updated_this_run)
-    log_file(ret,f"{datetime.now().isoformat()} run", folder_path)
-    if run_jm:
-        update_JMExtracts(sql,txn)
-    if failed_files:
-        raise RuntimeError(f"CSV imports incomplete: {len(failed_files)} file(s) remain pending")
-    return ret
+        log_file(ret,f"{datetime.now().isoformat()} run", folder_path)
+        if run_jm:
+            update_JMExtracts(sql,txn)
+        if failed_files:
+            raise RuntimeError(f"CSV imports incomplete: {len(failed_files)} file(s) remain pending")
+        return ret
+    finally:
+        sql.disconnect()
 
 
 def deduplicate_tracking_codes(rows):
@@ -446,6 +465,17 @@ def deduplicate_tracking_codes(rows):
 def _row_completeness(row):
     values = row.values if hasattr(row, "values") else row.values()
     return sum(pd.notna(value) and str(value).strip().lower() not in {"", "nan", "none"} for value in values)
+
+def _ensure_csv_write_key(rows):
+    """Provision the key before importing any plaintext customer fields."""
+    from helper.encryption_helper import ensure_write_key, is_encrypted
+    for row in rows:
+        for field in ("Primary Name", "Primary SSN", "Business Name", "Business TIN"):
+            value = row.get(field)
+            if pd.notna(value) and str(value).strip() and not is_encrypted(str(value)):
+                ensure_write_key()
+                return
+
 
 def core_process(all_rows,sql,txn):
     ret = ""
@@ -473,7 +503,7 @@ def core_process(all_rows,sql,txn):
     if not (batch == 0):
         ctr = 0
         for start in range(0,len(all_rows), batch):
-            print(f"    Batch: {ctr}/{speed}")
+            logging.getLogger(__name__).info("CSV batch %d/%d", ctr + 1, speed)
             end = min(start+batch,len(all_rows))
             batch_result = txn.set_transaction_from_list_of_dicts(sql, all_rows[start:end])
             if "Error running query =>" in batch_result:
@@ -570,9 +600,6 @@ def update_JMExtracts(sql, txn, *, report_error=None):
         print(f"{len(missing_codes)} missing JM RawData codes to process")
 
         for code in missing_codes:
-            if report_error is None:
-                sys.stdout.write(f"\rJM XML extraction for: {code}")
-                sys.stdout.flush()
             try:
                 options = {"report_error": report_error} if report_error is not None else {}
                 if update_JMExtract(sql, code, **options):
@@ -582,7 +609,7 @@ def update_JMExtracts(sql, txn, *, report_error=None):
             except Exception as exc:
                 stats["failed"] += 1
                 if report_error is None:
-                    print(f"JM XML extraction error for {code}: {type(exc).__name__}: {exc}")
+                    logging.getLogger(__name__).warning("JM XML extraction failed (%s)", type(exc).__name__)
                 else:
                     report_error("Unexpected error while extracting a Journey Manager record.")
 
@@ -670,7 +697,7 @@ def run_scheduled_job():
         get_csv(run_jm=False)
     except Exception as exc:
         csv_error = exc
-        print(f"Scheduled CSV load failed: {type(exc).__name__}: {exc}")
+        logging.getLogger(__name__).error("Scheduled CSV load failed (%s)", type(exc).__name__)
 
     # Run the Workspace archive independently even if CSV loading failed.
     sql = SQLConn()
@@ -712,5 +739,11 @@ def run_scheduled_job():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--verify-packaging"]:
+        import requests, chardet, charset_normalizer
+        print("PACKAGING_CHECK_OK: csvLoader")
+        sys.exit(0)
+    from runtime_logging import configure_logging
+    configure_logging("csvLoader")
     time.sleep(random.randint(10, 30))
     sys.exit(run_scheduled_job())

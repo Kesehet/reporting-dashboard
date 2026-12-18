@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -105,6 +106,12 @@ def build():
         binary = dest / (entry + suffix)
         if not binary.is_file() or binary.stat().st_size == 0:
             raise RuntimeError(f"PyInstaller did not produce {binary}")
+        # Import every frozen entry point in an empty working directory before
+        # shipping any environment copies. This catches missing mypyc/codec
+        # modules without contacting production SQL or Journey Manager.
+        with tempfile.TemporaryDirectory(prefix="dashboard-packaging-") as smoke_dir:
+            subprocess.run([str(binary), "--verify-packaging"], cwd=smoke_dir,
+                           check=True, timeout=120)
         for env in ENVIRONMENTS:
             shutil.copy2(binary, dest / f"{env}_{entry}{suffix}")
         binary.unlink()
@@ -121,7 +128,7 @@ def main():
             validate_sources()
         else:
             build()
-    except (RuntimeError, subprocess.CalledProcessError, ModuleNotFoundError) as exc:
+    except (RuntimeError, subprocess.CalledProcessError, subprocess.TimeoutExpired, ModuleNotFoundError) as exc:
         print(f"BUILD FAILED: {exc}", file=sys.stderr)
         return 1
     return 0

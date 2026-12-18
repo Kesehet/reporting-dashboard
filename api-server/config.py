@@ -1,5 +1,7 @@
 import os
 import json
+import sys
+from pathlib import Path
 
 
 
@@ -18,6 +20,19 @@ def read_env_to_json(env_path=".env"):
     return env_dict
 
 def get_env_value(key, env_path=".env"):
+    # A deliberately selected historical env file must be read independently.
+    if env_path != ".env":
+        return read_env_to_json(env_path).get(key, None)
+    if key in os.environ:
+        return os.environ[key]
     return read_env_to_json(env_path).get(key, None)
+
+
+def load_runtime_environment():
+    """Use the same deployed environment for API, CSV loader and cache warmer."""
+    from dotenv import load_dotenv
+    if getattr(sys, "frozen", False):
+        load_dotenv(Path(sys.executable).resolve().parent / ".env", override=False)
+    load_dotenv(Path.cwd() / ".env", override=False)
 
 CONFIG = read_env_to_json()

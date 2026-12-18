@@ -1,12 +1,14 @@
 """Warm default report dates before replaying the regular chart URL list."""
 import os
+import sys
+import logging
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
 from urllib.parse import urlencode, parse_qs, urlsplit
 import requests
-from dotenv import load_dotenv
+from config import load_runtime_environment
 from metrics import update_metrics
 
 BASE_URL = "http://127.0.0.1:5000"
@@ -90,7 +92,7 @@ def warm_request(method, path, headers):
 
 
 def generate_cache(_unused=None):
-    load_dotenv()
+    load_runtime_environment()
     secret = os.getenv("ALL_FILTERS_CHART_API_KEY")
     if not secret:
         raise RuntimeError("Cache generator API key is not configured.")
@@ -131,12 +133,14 @@ def generate_cache(_unused=None):
                 completed += 1
                 try:
                     status = future.result()
-                    print(f"[{completed}/{total}] {status}: {path.split('?')[0]}")
-                    update_metrics("cache_gen_error", f"Processed {completed}/{total}; {failed} failed.")
+                    if status != "cached":
+                        logging.getLogger(__name__).warning("%s: %s", path.split("?")[0], status)
+                    if completed % 25 == 0 or completed == total:
+                        update_metrics("cache_gen_error", f"Processed {completed}/{total}; {failed} failed.")
                 except Exception as exc:
                     failed += 1
                     # Avoid recording query payloads, credentials or customer data.
-                    print(f"[{completed}/{total}] Failed {path.split('?')[0]}: {type(exc).__name__}")
+                    logging.getLogger(__name__).warning("Cache warm failed (%s, %s)", path.split("?")[0], type(exc).__name__)
                     update_metrics("cache_gen_error", f"Processed {completed}/{total}; {failed} failed.")
     update_metrics("cache_gen", f"ended {datetime.now().isoformat()}")
     update_metrics("cache_gen_error", f"Cached {total - failed}/{total} requests; {failed} failed.")
@@ -145,4 +149,11 @@ def generate_cache(_unused=None):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--verify-packaging"]:
+        import chardet, charset_normalizer
+        print("PACKAGING_CHECK_OK: cache_gen")
+        raise SystemExit(0)
+    load_runtime_environment()
+    from runtime_logging import configure_logging
+    configure_logging("cache_gen")
     raise SystemExit(1 if generate_cache() else 0)
